@@ -1,5 +1,6 @@
 pub mod conn;
 pub mod forward;
+pub mod fs;
 pub mod keys;
 pub mod net;
 pub mod record;

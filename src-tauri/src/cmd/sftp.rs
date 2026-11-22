@@ -9,11 +9,11 @@ use crate::error::{AppError, AppResult};
 use crate::ssh::sftp::{self, LocalEntry, Progress, RemoteEntry};
 
 /// Teto para "abrir no editor local". Acima disso o caminho certo é download.
-const MAX_INLINE_EDIT: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_INLINE_EDIT: u64 = 8 * 1024 * 1024;
 
 /// Intervalo do watcher do "editar localmente": barato o bastante para rodar
 /// sempre, rápido o bastante para o save-back parecer imediato.
-const EDIT_POLL: Duration = Duration::from_secs(1);
+pub(super) const EDIT_POLL: Duration = Duration::from_secs(1);
 
 #[tauri::command]
 pub async fn sftp_list(
@@ -531,7 +531,7 @@ pub async fn sftp_diff(
 /// (ou tentativa que falhou) de volta ao servidor.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EditSaved {
+pub(super) struct EditSaved {
     pub session_id: String,
     pub remote: String,
     pub local: String,
@@ -576,7 +576,7 @@ pub async fn sftp_edit_local(
 }
 
 /// Cria o diretório já com 0700 — sem janela em que fique legível por outros.
-fn create_private_dir(dir: &Path) -> AppResult<()> {
+pub(super) fn create_private_dir(dir: &Path) -> AppResult<()> {
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -588,7 +588,7 @@ fn create_private_dir(dir: &Path) -> AppResult<()> {
 }
 
 /// Grava o arquivo já com 0600 (create_new + mode), como o askpass.
-fn write_private_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
+pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);

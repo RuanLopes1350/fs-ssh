@@ -30,8 +30,8 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
   {
     title: "Painéis laterais",
     items: [
-      [modKey("E"), "Arquivos (SFTP)"],
-      [modShiftKey("C"), "Containers Docker/Podman"],
+      [modKey("E"), "Arquivos (Explorador e SFTP)"],
+      [modShiftKey("C"), "Containers e Kubernetes (Docker, Podman, k3s)"],
       [modShiftKey("N"), "Rede do host (IP, máscara, gateway, DNS)"],
       [modShiftKey("S"), "Sistema: carga, memória, disco, serviços, portas"],
       [modShiftKey("T"), "Túneis (port forwarding)"],

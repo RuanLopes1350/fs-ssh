@@ -415,6 +415,21 @@ async fn run_local_session(
                         let _ = reply.send(run_local_command(shell, distro, command).await);
                     });
                 }
+                Some(SessionCmd::ExecStream {
+                    command,
+                    cancel,
+                    on_chunk,
+                    reply,
+                }) => {
+                    let shell = shell_prog.clone();
+                    let distro = wsl_distro.clone();
+                    tokio::spawn(async move {
+                        let _ = reply.send(
+                            run_local_command_stream(shell, distro, command, cancel, on_chunk)
+                                .await,
+                        );
+                    });
+                }
                 // Recursos que só existem sobre SSH. A mensagem é explícita
                 // para o frontend poder mostrá-la sem adivinhar.
                 Some(SessionCmd::OpenSftp(reply)) => {
@@ -482,6 +497,36 @@ async fn run_local_session(
 /// Tempo máximo de um exec local — mesmo teto do exec por SSH.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
 
+fn build_local_command(
+    shell: &str,
+    wsl_distro: Option<&str>,
+    command: &str,
+) -> tokio::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = if let Some(distro) = wsl_distro {
+        let mut c = tokio::process::Command::new("wsl.exe");
+        c.args(["-d", distro, "--", "sh", "-lc", command]);
+        c
+    } else if is_powershell_binary(shell) {
+        let mut c = tokio::process::Command::new(shell);
+        c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]);
+        c
+    } else if is_cmd_binary(shell) {
+        let mut c = tokio::process::Command::new(shell);
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new(shell);
+        c.args(["-lc", command]);
+        c
+    };
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    cmd
+}
+
 /// Executa um comando na máquina local (ou dentro da distro WSL) e devolve `(código, stdout+stderr)`.
 ///
 /// No Unix usa o shell em modo de login (`-lc`) para preservar o `PATH`;
@@ -492,27 +537,7 @@ async fn run_local_command(
     wsl_distro: Option<String>,
     command: String,
 ) -> Result<(u32, Vec<u8>), String> {
-    let mut cmd = if let Some(distro) = wsl_distro {
-        let mut c = tokio::process::Command::new("wsl.exe");
-        c.args(["-d", &distro, "--", "sh", "-lc", &command]);
-        c
-    } else if is_powershell_binary(&shell) {
-        let mut c = tokio::process::Command::new(&shell);
-        c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &command]);
-        c
-    } else if is_cmd_binary(&shell) {
-        let mut c = tokio::process::Command::new(&shell);
-        c.args(["/C", &command]);
-        c
-    } else {
-        let mut c = tokio::process::Command::new(&shell);
-        c.args(["-lc", &command]);
-        c
-    };
-
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
+    let mut cmd = build_local_command(&shell, wsl_distro.as_deref(), &command);
     let run = cmd.output();
 
     match tokio::time::timeout(EXEC_TIMEOUT, run).await {
@@ -527,6 +552,75 @@ async fn run_local_command(
             EXEC_TIMEOUT.as_secs()
         )),
     }
+}
+
+async fn pump_local_pipe<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: Option<R>,
+    tx: mpsc::Sender<Vec<u8>>,
+) {
+    use tokio::io::AsyncReadExt;
+    let Some(r) = reader.as_mut() else {
+        return;
+    };
+    let mut buf = [0u8; 8192];
+    loop {
+        match r.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if tx.send(buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn run_local_command_stream(
+    shell: String,
+    wsl_distro: Option<String>,
+    command: String,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    on_chunk: mpsc::Sender<Vec<u8>>,
+) -> Result<u32, String> {
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelado pelo usuário".into());
+    }
+
+    let mut cmd = build_local_command(&shell, wsl_distro.as_deref(), &command);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let t_out = tokio::spawn(pump_local_pipe(child.stdout.take(), on_chunk.clone()));
+    let t_err = tokio::spawn(pump_local_pipe(child.stderr.take(), on_chunk));
+
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let status = loop {
+        tokio::select! {
+            biased;
+
+            _ = tick.tick() => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    let _ = tokio::join!(t_out, t_err);
+                    return Err("cancelado pelo usuário".into());
+                }
+            }
+
+            res = child.wait() => {
+                let st = res.map_err(|e| e.to_string())?;
+                break st;
+            }
+        }
+    };
+
+    let _ = tokio::join!(t_out, t_err);
+    Ok(status.code().unwrap_or(0).max(0) as u32)
 }
 
 fn flush(out: &IpcChannel<InvokeResponseBody>, buf: &mut Vec<u8>) {

@@ -7,6 +7,8 @@ import { terminals } from "../terminal/session";
 import { isLocalConnection, LOCAL_CONNECTION_ID } from "../lib/types";
 import type {
   Connection,
+  ExplorerTarget,
+  FilesPanelMode,
   Folder,
   Identity,
   Snippet,
@@ -39,6 +41,10 @@ export interface Pane {
    * sentido continuar aberto ao trocar para outro.
    */
   panel?: PanelKind;
+  /** Aba interna do painel de arquivos (`explorer` ou `sftp`). */
+  filesMode?: FilesPanelMode;
+  /** Alvo selecionado no Explorador (host ou container Docker). */
+  explorerTarget?: ExplorerTarget;
   /** Tentativa atual do auto-reconnect (0 = não está reconectando). */
   reconnectAttempt: number;
 }
@@ -312,6 +318,12 @@ interface AppStore {
   setFontSize: (n: number) => void;
   /** Abre/fecha o painel lateral do painel ativo da aba ativa. */
   togglePanel: (kind: Exclude<PanelKind, null>) => void;
+  /** Alterna entre Explorador e SFTP no painel de arquivos do painel ativo. */
+  setFilesMode: (mode: FilesPanelMode) => void;
+  /** Define o alvo (host ou container Docker) do Explorador no painel ativo. */
+  setExplorerTarget: (target: ExplorerTarget) => void;
+  /** Abre o painel de arquivos em modo Explorador apontando para um container Docker. */
+  openExplorerForDocker: (container: { id: string; name: string }) => void;
   toggleBroadcast: () => void;
   /** Alterna entre sidebar completa e recolhida (só ícones). */
   toggleSidebar: () => void;
@@ -325,6 +337,21 @@ interface AppStore {
   removeCommand: (id: string) => void;
   /** Limpa o histórico todo, ou só o de um servidor. */
   clearHistory: (connectionId?: string) => void;
+}
+
+function mapActivePane(
+  tabs: Tab[],
+  activeTabId: string | null,
+  fn: (pane: Pane) => Pane,
+): Tab[] {
+  return tabs.map((t) =>
+    t.id === activeTabId
+      ? {
+          ...t,
+          panes: t.panes.map((p) => (p.id === t.activePaneId ? fn(p) : p)),
+        }
+      : t,
+  );
 }
 
 export const useAppStore = create<AppStore>()(
@@ -536,18 +563,27 @@ export const useAppStore = create<AppStore>()(
       setFontSize: (fontSize) => set({ fontSize: Math.min(24, Math.max(9, fontSize)) }),
       togglePanel: (kind) =>
         set((s) => ({
-          tabs: s.tabs.map((t) =>
-            t.id === s.activeTabId
-              ? {
-                  ...t,
-                  panes: t.panes.map((p) => {
-                    if (p.id !== t.activePaneId) return p;
-                    if (kind === "sftp" && isLocalConnection(p.connectionId)) return p;
-                    return { ...p, panel: p.panel === kind ? null : kind };
-                  }),
-                }
-              : t,
-          ),
+          tabs: mapActivePane(s.tabs, s.activeTabId, (p) => ({
+            ...p,
+            panel: p.panel === kind ? null : kind,
+          })),
+        })),
+      setFilesMode: (filesMode) =>
+        set((s) => ({
+          tabs: mapActivePane(s.tabs, s.activeTabId, (p) => ({ ...p, filesMode })),
+        })),
+      setExplorerTarget: (explorerTarget) =>
+        set((s) => ({
+          tabs: mapActivePane(s.tabs, s.activeTabId, (p) => ({ ...p, explorerTarget })),
+        })),
+      openExplorerForDocker: (container) =>
+        set((s) => ({
+          tabs: mapActivePane(s.tabs, s.activeTabId, (p) => ({
+            ...p,
+            panel: "sftp",
+            filesMode: "explorer",
+            explorerTarget: { kind: "docker", id: container.id, name: container.name },
+          })),
         })),
       toggleBroadcast: () => set((s) => ({ broadcast: !s.broadcast })),
       toggleSidebar: () => set((s) => ({ sidebarRail: !s.sidebarRail })),

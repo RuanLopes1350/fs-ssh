@@ -385,6 +385,48 @@ export interface SftpBookmark {
   path: string;
 }
 
+/** Origem exibida no Explorador de arquivos: filesystem do host ou interno de um container Docker. */
+export type ExplorerTarget =
+  | { kind: "host" }
+  | { kind: "docker"; id: string; name: string };
+
+/** Modo ativo dentro do painel unificado de Arquivos (`⌘E`). */
+export type FilesPanelMode = "explorer" | "sftp";
+
+export interface ExplorerDockerContainer {
+  id: string;
+  name: string;
+  image: string;
+}
+
+export interface FsListResult {
+  path: string;
+  entries: RemoteEntry[];
+}
+
+export interface FilePreviewResult {
+  content: string;
+  size: number;
+  truncated: boolean;
+  isBinary: boolean;
+}
+
+export type ZipCpuLimit = "low" | "balanced" | "fast";
+
+export interface ZipDownloadProgress {
+  phase: "preparing" | "scanning" | "zipping" | "downloading" | "done";
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  streams: number;
+  currentFile: string;
+  throttleInfo: string;
+  done: boolean;
+  cancelled: boolean;
+  error: string | null;
+}
+
 /** Uma entrada da árvore de um diretório, com o caminho relativo à raiz. */
 export interface WalkEntry {
   rel: string;

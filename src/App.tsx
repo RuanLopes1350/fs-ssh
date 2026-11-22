@@ -50,8 +50,9 @@ import type {
   SessionClosed,
 } from "./lib/types";
 import { TooltipProvider } from "./components/ui/tooltip";
-import { SftpPanel } from "./sftp/SftpPanel";
+import { FilesPanel } from "./files/FilesPanel";
 import { useTransferQueue } from "./sftp/queue";
+import { useZipQueue } from "./files/zipQueue";
 import { Sidebar } from "./sidebar/Sidebar";
 import { SystemPanel } from "./system/SystemPanel";
 import { TunnelsPanel } from "./tunnels/TunnelsPanel";
@@ -324,6 +325,7 @@ export default function App() {
       updatePane(found.pane.id, { status: "closed", detail: reason, recording: null });
       // Fila de transferências de um servidor que caiu não tem para onde ir.
       useTransferQueue.getState().dropSession(sessionId);
+      useZipQueue.getState().dropSession(sessionId);
 
       // Auto-reconnect só para queda inesperada: `exit` limpo (exitStatus
       // preenchido) e fechamento pelo usuário não contam.
@@ -1146,20 +1148,11 @@ export default function App() {
             >
               <FileDown size={14} />
             </button>
-            <button
-              className="icon-btn"
-              aria-label="Painel de arquivos (SFTP)"
-              data-active={openPanel === "sftp"}
-              disabled={isLocalPane || !activePane?.sessionId}
-              title={
-                isLocalPane
-                  ? "SFTP só existe em sessão SSH"
-                  : "Painel de arquivos (SFTP) desta sessão"
-              }
-              onClick={() => useAppStore.getState().togglePanel("sftp")}
-            >
-              <FolderTree size={14} />
-            </button>
+            <FilesToolbarButton
+              open={openPanel === "sftp"}
+              sessionId={activePane?.sessionId}
+              isLocal={isLocalPane}
+            />
             <button
               className="icon-btn"
               aria-label={`Containers e Kubernetes (${modShiftKey("C")})`}
@@ -1283,11 +1276,12 @@ export default function App() {
             ))
           )}
 
-          {openPanel === "sftp" && remoteSessionId && activePane && (
-            <SftpPanel
-              key={remoteSessionId}
-              sessionId={remoteSessionId}
+          {openPanel === "sftp" && activePane?.sessionId && (
+            <FilesPanel
+              key={activePane.sessionId}
+              sessionId={activePane.sessionId}
               connectionId={activePane.connectionId}
+              local={isLocalPane}
             />
           )}
           {openPanel === "docker" && activePane?.sessionId && (
@@ -1564,5 +1558,67 @@ function SplitView({
         {b}
       </div>
     </div>
+  );
+}
+
+function FilesToolbarButton({
+  open,
+  sessionId,
+  isLocal,
+}: {
+  open: boolean;
+  sessionId?: string | null;
+  isLocal: boolean;
+}) {
+  const runningTransfers = useTransferQueue((s) =>
+    sessionId
+      ? s.items.filter(
+          (t) =>
+            t.sessionId === sessionId && (t.status === "running" || t.status === "queued"),
+        ).length
+      : 0,
+  );
+  const runningZipCount = useZipQueue((s) =>
+    sessionId
+      ? s.jobs.filter((j) => j.sessionId === sessionId && j.status === "running").length
+      : 0,
+  );
+  const firstZipPct = useZipQueue((s) => {
+    if (!sessionId) return null;
+    const job = s.jobs.find((j) => j.sessionId === sessionId && j.status === "running");
+    if (!job) return null;
+    const p = job.progress;
+    if (p.phase === "downloading" && p.bytesTotal > 0) {
+      return Math.min(100, Math.round((p.bytesDone / p.bytesTotal) * 100));
+    }
+    if (p.phase === "zipping" && p.filesTotal > 0) {
+      return Math.min(100, Math.round((p.filesDone / p.filesTotal) * 100));
+    }
+    return null;
+  });
+  const activeCount = runningTransfers + runningZipCount;
+
+  const baseTitle = isLocal
+    ? `Explorador de arquivos desta máquina e Docker (${modKey("E")})`
+    : `Arquivos deste host: Explorador e SFTP (${modKey("E")})`;
+
+  let bgSuffix = "";
+  if (activeCount > 0) {
+    const pctText = firstZipPct !== null ? ` (${firstZipPct}%)` : "";
+    bgSuffix = ` — ${activeCount} ${activeCount === 1 ? "tarefa ativa" : "tarefas ativas"}${pctText}`;
+  }
+
+  return (
+    <button
+      className="icon-btn"
+      aria-label={`Arquivos: Explorador e SFTP (${modKey("E")})`}
+      data-active={open}
+      disabled={!sessionId}
+      title={`${baseTitle}${bgSuffix}`}
+      onClick={() => useAppStore.getState().togglePanel("sftp")}
+    >
+      <FolderTree size={14} />
+      {activeCount > 0 && !open && <span className="icon-btn__dot" aria-hidden="true" />}
+    </button>
   );
 }

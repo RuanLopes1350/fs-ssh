@@ -32,6 +32,13 @@ pub enum SessionCmd {
         command: String,
         reply: oneshot::Sender<Result<(u32, Vec<u8>), String>>,
     },
+    /// Executa um comando longo transmitindo saída em chunks e encerrando ao cancelar.
+    ExecStream {
+        command: String,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        on_chunk: mpsc::Sender<Vec<u8>>,
+        reply: oneshot::Sender<Result<u32, String>>,
+    },
     /// Abre um canal direct-tcpip até `host:port` via servidor — uma conexão de
     /// um túnel local (-L).
     OpenDirectTcpip {
@@ -359,6 +366,21 @@ pub async fn run_session(
                         }
                     }
                 }
+                Some(SessionCmd::ExecStream {
+                    command,
+                    cancel,
+                    on_chunk,
+                    reply,
+                }) => match handle.channel_open_session().await {
+                    Ok(ch) => {
+                        tauri::async_runtime::spawn(run_exec_stream(
+                            ch, command, cancel, on_chunk, reply,
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(format!("abrir canal: {e}")));
+                    }
+                },
                 Some(SessionCmd::Close) => {
                     reason = "encerrada pelo usuário".to_string();
                     break;
@@ -467,6 +489,61 @@ async fn exec_collect(
         }
     }
     Ok((status, out))
+}
+
+async fn run_exec_stream(
+    mut channel: SshChannel<Msg>,
+    command: String,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    on_chunk: mpsc::Sender<Vec<u8>>,
+    reply: oneshot::Sender<Result<u32, String>>,
+) {
+    let res = exec_stream_inner(&mut channel, command, cancel, on_chunk).await;
+    let _ = reply.send(res);
+}
+
+async fn exec_stream_inner(
+    channel: &mut SshChannel<Msg>,
+    command: String,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    on_chunk: mpsc::Sender<Vec<u8>>,
+) -> Result<u32, String> {
+    use std::sync::atomic::Ordering;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelado pelo usuário".into());
+    }
+    channel
+        .exec(true, command)
+        .await
+        .map_err(|e| format!("exec: {e}"))?;
+
+    let mut status = 0u32;
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            biased;
+
+            _ = tick.tick() => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = channel.close().await;
+                    return Err("cancelado pelo usuário".into());
+                }
+            }
+
+            msg = channel.wait() => match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    let _ = on_chunk.send(data.to_vec()).await;
+                }
+                Some(ChannelMsg::ExitStatus { exit_status }) => status = exit_status,
+                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(status)
 }
 
 async fn open_sftp(

@@ -10,7 +10,11 @@ import type {
   DockerContainer,
   DockerImage,
   ExecResult,
+  ExplorerDockerContainer,
+  ExplorerTarget,
+  FilePreviewResult,
   Folder,
+  FsListResult,
   PortForward,
   Recording,
   Identity,
@@ -36,6 +40,8 @@ import type {
   Transfer,
   WalkEntry,
   WslDistro,
+  ZipCpuLimit,
+  ZipDownloadProgress,
 } from "./types";
 
 /**
@@ -291,6 +297,58 @@ export const api = {
     invoke<void>("sftp_chmod", { sessionId, path, mode }),
   sftpEditLocal: (sessionId: string, path: string) =>
     invoke<string>("sftp_edit_local", { sessionId, path }),
+
+  // --------------------------------------------------- explorador unificado
+
+  fsDockerContainers: (sessionId: string) =>
+    invoke<ExplorerDockerContainer[]>("fs_docker_containers", { sessionId }),
+  fsHome: (sessionId: string, target: ExplorerTarget) =>
+    invoke<string>("fs_home", { sessionId, target }),
+  fsList: (sessionId: string, target: ExplorerTarget, path: string) =>
+    invoke<FsListResult>("fs_list", { sessionId, target, path }),
+  fsReadPreview: (sessionId: string, target: ExplorerTarget, path: string) =>
+    invoke<FilePreviewResult>("fs_read_preview", { sessionId, target, path }),
+  fsMkdir: (sessionId: string, target: ExplorerTarget, path: string) =>
+    invoke<void>("fs_mkdir", { sessionId, target, path }),
+  fsRename: (sessionId: string, target: ExplorerTarget, from: string, to: string) =>
+    invoke<void>("fs_rename", { sessionId, target, from, to }),
+  fsRemove: (sessionId: string, target: ExplorerTarget, path: string, isDir: boolean) =>
+    invoke<void>("fs_remove", { sessionId, target, path, isDir }),
+  fsChmod: (sessionId: string, target: ExplorerTarget, path: string, mode: number) =>
+    invoke<void>("fs_chmod", { sessionId, target, path, mode }),
+  fsDownload: (
+    sessionId: string,
+    target: ExplorerTarget,
+    remotePath: string,
+    localPath: string,
+  ) => invoke<void>("fs_download", { sessionId, target, remotePath, localPath }),
+  fsDownloadZip: (
+    sessionId: string,
+    transferId: string,
+    target: ExplorerTarget,
+    remotePath: string,
+    localPath: string,
+    cpuLimit: ZipCpuLimit,
+    onProgress: Channel<ZipDownloadProgress>,
+  ) =>
+    invoke<void>("fs_download_zip", {
+      sessionId,
+      transferId,
+      target,
+      remotePath,
+      localPath,
+      cpuLimit,
+      onProgress,
+    }),
+  fsUpload: (
+    sessionId: string,
+    target: ExplorerTarget,
+    localPath: string,
+    remoteDir: string,
+    fileName: string,
+  ) => invoke<string>("fs_upload", { sessionId, target, localPath, remoteDir, fileName }),
+  fsEditLocal: (sessionId: string, target: ExplorerTarget, path: string) =>
+    invoke<string>("fs_edit_local", { sessionId, target, path }),
 
   localList: (path: string) => invoke<LocalEntry[]>("local_list", { path }),
   localHome: () => invoke<string>("local_home"),

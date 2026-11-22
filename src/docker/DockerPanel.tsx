@@ -6,6 +6,7 @@ import {
   Container,
   Copy,
   FileText,
+  FolderOpen,
   Layers,
   Play,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
 
 import { ConfirmDialog, Spinner } from "../components/Dialogs";
 import { api, asAppError } from "../lib/ipc";
+import { useAppStore } from "../store/useAppStore";
 import type {
   ContainerEngineKind,
   ContainerRuntime,
@@ -507,6 +509,18 @@ export function DockerPanel({
                     onClick={() => request("rm", c)}
                   >
                     <Trash2 size={13} color="var(--danger)" />
+                  </button>
+                )}
+
+                {selectedKind === "docker" && c.running && (
+                  <button
+                    className="icon-btn"
+                    title={`Explorar arquivos de ${c.name}`}
+                    onClick={() =>
+                      useAppStore.getState().openExplorerForDocker({ id: c.id, name: c.name })
+                    }
+                  >
+                    <FolderOpen size={14} />
                   </button>
                 )}
 

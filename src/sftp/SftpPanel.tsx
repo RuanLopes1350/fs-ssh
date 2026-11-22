@@ -58,10 +58,13 @@ function safeName(name: string) {
 export function SftpPanel({
   sessionId,
   connectionId,
+  embedded = false,
 }: {
   sessionId: string;
   /** Favoritos de diretório são por conexão, não por sessão. */
   connectionId: string;
+  /** Quando embutido no FilesPanel unificado, ocupa 100% da moldura externa. */
+  embedded?: boolean;
 }) {
   const [remotePath, setRemotePath] = useState<string>("");
   const [remote, setRemote] = useState<RemoteEntry[]>([]);
@@ -380,7 +383,7 @@ export function SftpPanel({
   });
 
   return (
-    <div className="sftp">
+    <div className={embedded ? "sftp sftp--embedded" : "sftp"}>
       {error && (
         <div className="alert alert--danger" style={{ margin: 8, fontSize: 11 }}>
           {error}
@@ -1329,7 +1332,7 @@ const CHMOD_ROWS = [
 ] as const;
 
 /** Editor de permissões: grade rwx sincronizada com o octal. */
-function ChmodDialog({
+export function ChmodDialog({
   entry,
   onSubmit,
   onCancel,

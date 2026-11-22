@@ -102,19 +102,49 @@ impl SessionHandle {
             .map_err(AppError::msg)
     }
 
+    /// Roda um comando longo transmitindo a saída em chunks e encerrando caso `cancel` suba.
+    pub async fn exec_stream(
+        &self,
+        command: String,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        on_chunk: mpsc::Sender<Vec<u8>>,
+    ) -> AppResult<u32> {
+        let (tx, rx) = oneshot::channel();
+        self.send(SessionCmd::ExecStream {
+            command,
+            cancel,
+            on_chunk,
+            reply: tx,
+        })
+        .await?;
+        rx.await
+            .map_err(|_| AppError::msg("sessão encerrada durante o comando"))?
+            .map_err(AppError::msg)
+    }
+
+    async fn open_sftp_channel(&self) -> AppResult<Arc<SftpSession>> {
+        let (tx, rx) = oneshot::channel();
+        self.send(SessionCmd::OpenSftp(tx)).await?;
+        rx.await
+            .map_err(|_| AppError::msg("sessão encerrada durante a abertura do SFTP"))?
+            .map_err(AppError::Sftp)
+    }
+
+    /// Abre o canal SFTP da sessão sob demanda, mantendo-o reutilizável.
     pub async fn sftp(&self) -> AppResult<Arc<SftpSession>> {
         let mut slot = self.sftp.lock().await;
         if let Some(s) = slot.as_ref() {
             return Ok(s.clone());
         }
-        let (tx, rx) = oneshot::channel();
-        self.send(SessionCmd::OpenSftp(tx)).await?;
-        let sess = rx
-            .await
-            .map_err(|_| AppError::msg("sessão encerrada durante a abertura do SFTP"))?
-            .map_err(AppError::Sftp)?;
+        let sess = self.open_sftp_channel().await?;
         *slot = Some(sess.clone());
         Ok(sess)
+    }
+
+    /// Abre um canal SFTP adicional e independente na mesma sessão SSH
+    /// (usado para downloads segmentados em paralelo).
+    pub async fn open_extra_sftp(&self) -> AppResult<Arc<SftpSession>> {
+        self.open_sftp_channel().await
     }
 
     // ------------------------------------------------------------ gravação
