@@ -115,11 +115,23 @@ export const api = {
 
   /** Abre um shell local com PTY (nativo ou WSL) — mesma interface de uma sessão SSH. */
   localOpen: (
-    args: { cols: number; rows: number; shell?: string; wslDistro?: string | null },
+    args: {
+      cols: number;
+      rows: number;
+      shell?: string;
+      wslDistro?: string | null;
+      connectionId?: string;
+    },
     onOutput: Channel<ArrayBuffer>,
   ) => invoke<SessionInfo>("local_open", { ...args, onOutput }),
   /** Lista distribuições WSL instaladas (retorna vazio fora do Windows). */
   wslList: () => invoke<WslDistro[]>("wsl_list"),
+
+  /** Detalhes de disponibilidade e distros do WSL no Windows. */
+  wslInfo: () =>
+    invoke<{ available: boolean; distros: string[]; defaultDistro: string | null }>(
+      "wsl_info",
+    ),
 
   sshWrite: (sessionId: string, data: number[]) =>
     invoke<void>("ssh_write", { sessionId, data }),

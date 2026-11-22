@@ -98,6 +98,7 @@ pub fn run() {
             cmd::ssh::ssh_set_read_only,
             cmd::ssh::local_open,
             cmd::ssh::wsl_list,
+            cmd::ssh::wsl_info,
             cmd::ssh::ssh_exec,
             cmd::ssh::container_runtimes,
             cmd::ssh::docker_ps,

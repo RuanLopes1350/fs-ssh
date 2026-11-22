@@ -58,6 +58,12 @@ export interface Theme {
 export const LOCAL_CONNECTION_ID = "__local__";
 
 /**
+ * Id da "conexão" sintética do WSL genérico (usado quando configurado manualmente
+ * ou como fallback quando nenhuma distribuição específica é listada).
+ */
+export const WSL_CONNECTION_ID = "__wsl__";
+
+/**
  * Prefixo das conexões sintéticas do WSL no Windows (`__wsl__:<distro>`).
  */
 export const WSL_CONNECTION_PREFIX = "__wsl__:";
@@ -71,18 +77,22 @@ export interface WslDistro {
 
 /**
  * Indica se o id representa qualquer sessão local — seja o shell nativo da
- * máquina (`__local__`) ou uma distribuição WSL (`__wsl__:<distro>`).
+ * máquina (`__local__`), WSL genérico (`__wsl__`) ou uma distribuição WSL (`__wsl__:<distro>`).
  */
 export function isLocalConnection(id: string | null | undefined): boolean {
   return (
     id === LOCAL_CONNECTION_ID ||
+    id === WSL_CONNECTION_ID ||
     (typeof id === "string" && id.startsWith(WSL_CONNECTION_PREFIX))
   );
 }
 
-/** Indica se o id representa uma distribuição WSL. */
+/** Indica se o id representa uma sessão WSL. */
 export function isWslConnection(id: string | null | undefined): boolean {
-  return typeof id === "string" && id.startsWith(WSL_CONNECTION_PREFIX);
+  return (
+    id === WSL_CONNECTION_ID ||
+    (typeof id === "string" && id.startsWith(WSL_CONNECTION_PREFIX))
+  );
 }
 
 /** Extrai o nome da distribuição WSL a partir do `connectionId`, ou `null`. */

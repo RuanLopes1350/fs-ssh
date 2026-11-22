@@ -1,11 +1,14 @@
 # fs-ssh — atalhos de desenvolvimento e build.
 #
-#   make               app com hot-reload (o mesmo que `make dev`)
-#   make build         gera o bundle apenas do SO atual em src-tauri/target/release/bundle/
-#   make build-linux   gera bundles de Linux (deb, rpm, appimage)
-#   make build-windows gera instaladores de Windows (msi, nsis)
-#   make build-macos   gera bundles de macOS (app, dmg)
-#   make install       instala o bundle gerado
+#   make                   app com hot-reload (o mesmo que `make dev`)
+#   make deps-linux        instala GTK3 / WebKitGTK 4.1 e deps nativas no Linux
+#   make build             gera o bundle apenas do SO atual em src-tauri/target/release/bundle/
+#   make build-linux       gera bundles de Linux (deb, rpm, appimage)
+#   make build-linux-deb   gera apenas pacote .deb (Debian/Ubuntu)
+#   make build-windows     gera instaladores nativos de Windows (msi, nsis)
+#   make build-windows-gnu gera executável e instalador NSIS via cross-compilation (x86_64-pc-windows-gnu)
+#   make build-macos       gera bundles de macOS (app, dmg)
+#   make install           instala o bundle gerado
 #
 # Rode `make help` para a lista completa.
 
@@ -14,24 +17,23 @@ SHELL := /usr/bin/env bash
 # `cargo test | tail` esconderia a falha do cargo atrás do êxito do tail.
 .SHELLFLAGS := -eu -o pipefail -c
 
-# O cargo mora em ~/.cargo/bin e nem todo shell carrega o ~/.cargo/env — sem
-# isto o `pnpm tauri dev` falha com "cargo: command not found" mesmo com o Rust
-# instalado.
-export PATH := $(HOME)/.cargo/bin:$(PATH)
+# O cargo mora em ~/.cargo/bin (e utilitários como nasm podem estar em ~/.local/bin).
+export PATH := $(HOME)/.local/bin:$(HOME)/.cargo/bin:$(PATH)
 
 UNAME_S := $(shell uname -s 2>/dev/null || echo Unknown)
-NPM := $(shell pnpm --version >/dev/null 2>&1 && echo pnpm || echo npm)
+NPM := $(shell command -v pnpm >/dev/null 2>&1 && echo pnpm || echo npm)
 TAURI_DIR := src-tauri
 BUNDLE_DIR := $(TAURI_DIR)/target/release/bundle
 APP := $(BUNDLE_DIR)/macos/fs-ssh.app
 INSTALL_DIR := /Applications
+LINUX_BIN := $(TAURI_DIR)/target/release/fs-ssh
 
 # Container do sshd usado pelos testes de integração.
 SSHD_NAME := fs-ssh-test
 SSHD_PORT := 2222
 
 .DEFAULT_GOAL := dev
-.PHONY: dev build build-linux build-linux-deb build-windows build-macos install check typecheck test test-ssh sshd fmt clean distclean help tools deps-linux
+.PHONY: dev build build-linux build-linux-deb build-windows build-windows-gnu build-macos install check typecheck test test-ssh sshd fmt clean distclean help tools deps-linux
 
 # ---------------------------------------------------------------- pré-requisitos
 
@@ -52,8 +54,8 @@ tools:
 	fi; \
 	if [ $$missing -eq 1 ]; then \
 	  echo >&2; \
-	  echo "  Rust:  https://rustup.rs (macOS/Linux: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh)" >&2; \
-	  echo "  pnpm:  corepack enable  (ou: npm install -g pnpm)" >&2; \
+	  echo "  Rust:     https://rustup.rs (macOS/Linux: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh)" >&2; \
+	  echo "  pnpm/npm: corepack enable (ou instale Node.js + npm/pnpm)" >&2; \
 	  exit 1; \
 	fi
 
@@ -79,11 +81,11 @@ deps-linux:
 	  exit 1; \
 	fi
 
-# Alvo de arquivo, não .PHONY: só reinstala quando o manifesto ou o lock mudam.
+# Alvo de arquivo, não .PHONY: só reinstala quando o manifesto muda.
 # O `touch` existe porque o pnpm nem sempre atualiza o mtime do diretório, e sem
 # ele o make reinstalaria tudo a cada invocação.
-node_modules: package.json pnpm-lock.yaml | tools
-	@echo "▸ instalando dependências do frontend…"
+node_modules: package.json | tools
+	@echo "▸ instalando dependências do frontend com $(NPM)…"
 	$(NPM) install
 	@touch node_modules
 
@@ -111,15 +113,19 @@ build-linux: node_modules | tools
 build-linux-deb: node_modules | tools
 	$(NPM) run build:linux:deb
 
-## Bundle para Windows (.msi e .exe NSIS).
+## Bundle nativo para Windows (.msi e .exe NSIS).
 build-windows: node_modules | tools
 	$(NPM) run build:windows
+
+## Cross-compilation / build do instalador Windows a partir do Linux/WSL (x86_64-pc-windows-gnu).
+build-windows-gnu: node_modules
+	$(NPM) run build:windows:gnu
 
 ## Bundle para macOS (.app e .dmg).
 build-macos: node_modules | tools
 	$(NPM) run build:macos
 
-## Instala o bundle gerado (no macOS copia para /Applications).
+## Instala o bundle gerado (macOS: /Applications; Linux: .deb + ~/.local/bin/fs-ssh).
 ifeq ($(UNAME_S),Darwin)
 install: build-macos
 	@if pgrep -f '$(INSTALL_DIR)/fs-ssh.app' >/dev/null 2>&1; then \
@@ -133,6 +139,10 @@ install: build-macos
 	@echo "▸ instalado: $$(defaults read "$(INSTALL_DIR)/fs-ssh.app/Contents/Info.plist" CFBundleShortVersionString)"
 else ifeq ($(UNAME_S),Linux)
 install: build-linux-deb
+	@mkdir -p "$(HOME)/.local/bin"
+	@cp "$(LINUX_BIN)" "$(HOME)/.local/bin/fs-ssh"
+	@chmod +x "$(HOME)/.local/bin/fs-ssh"
+	@echo "▸ binário instalado em $(HOME)/.local/bin/fs-ssh"
 	@echo "▸ pacotes gerados em $(BUNDLE_DIR):"
 	@ls -1 "$(BUNDLE_DIR)"/deb/*.deb 2>/dev/null || true
 	@echo "  Debian/Ubuntu: sudo dpkg -i $(BUNDLE_DIR)/deb/*.deb"
@@ -191,5 +201,5 @@ help:
 	@echo "uso: make [alvo]"
 	@echo
 	@awk '/^## / { desc = substr($$0, 4); next } \
-	      /^[a-z][a-z-]*:/ && desc { printf "  \033[36m%-12s\033[0m %s\n", substr($$1, 1, length($$1) - 1), desc; desc = "" } \
+	      /^[a-z][a-z-]*:/ && desc { printf "  \033[36m%-18s\033[0m %s\n", substr($$1, 1, length($$1) - 1), desc; desc = "" } \
 	      { if ($$0 !~ /^## /) desc = desc }' $(MAKEFILE_LIST)

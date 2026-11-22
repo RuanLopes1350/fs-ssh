@@ -30,6 +30,8 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Id reservado para a conexão sintética do terminal local.
 pub const LOCAL_CONNECTION_ID: &str = "__local__";
+/// Id reservado para a conexão sintética do WSL.
+pub const WSL_CONNECTION_ID: &str = "__wsl__";
 
 /// Prefixo reservado para conexões sintéticas de distribuições WSL no Windows.
 pub const WSL_CONNECTION_PREFIX: &str = "__wsl__:";
@@ -37,7 +39,9 @@ pub const WSL_CONNECTION_PREFIX: &str = "__wsl__:";
 /// Informa se o identificador pertence a uma sessão local (shell nativo ou WSL).
 #[allow(dead_code)]
 pub fn is_local_connection_id(id: &str) -> bool {
-    id == LOCAL_CONNECTION_ID || id.starts_with(WSL_CONNECTION_PREFIX)
+    id == LOCAL_CONNECTION_ID
+        || id == WSL_CONNECTION_ID
+        || id.starts_with(WSL_CONNECTION_PREFIX)
 }
 
 /// Extrai o nome da distribuição WSL de um `connection_id` (`__wsl__:<distro>`).
@@ -142,12 +146,24 @@ pub fn parse_wsl_list_output(bytes: &[u8]) -> Vec<WslDistro> {
     out
 }
 
+/// Resolve o executável `wsl.exe` dando preferência ao caminho absoluto no System32.
+pub fn resolve_wsl_executable() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let system32_wsl = std::path::Path::new(r"C:\Windows\System32\wsl.exe");
+        if system32_wsl.exists() {
+            return system32_wsl.to_string_lossy().into_owned();
+        }
+    }
+    "wsl.exe".to_string()
+}
+
 /// Lista as distribuições WSL instaladas no Windows (vazio em macOS e Linux).
 pub fn list_wsl_distros() -> Vec<WslDistro> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let Ok(out) = std::process::Command::new("wsl.exe")
+        let Ok(out) = std::process::Command::new(resolve_wsl_executable())
             .args(["--list", "--quiet"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -201,10 +217,19 @@ fn find_in_path(exe: &str) -> Option<String> {
     None
 }
 
-/// Shell a usar: o preferido do usuário, com fallback nativo por sistema.
+/// Shell a usar: o preferido do usuário (aceitando argumentos via `shlex`),
+/// com fallback nativo por sistema.
 /// No Windows, usa PowerShell (`pwsh.exe` ou `powershell.exe`), nunca `cmd.exe`.
 fn resolve_shell(requested: Option<&str>) -> (String, Vec<String>) {
     if let Some(s) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(parts) = shlex::split(s) {
+            if let Some((prog, args)) = parts.split_first() {
+                if args.is_empty() {
+                    return (prog.clone(), shell_args_for_binary(prog));
+                }
+                return (prog.clone(), args.to_vec());
+            }
+        }
         return (s.to_string(), shell_args_for_binary(s));
     }
 
@@ -242,6 +267,15 @@ fn resolve_shell(requested: Option<&str>) -> (String, Vec<String>) {
     }
 }
 
+fn extract_wsl_distro_from_args(args: &[String]) -> Option<String> {
+    for window in args.windows(2) {
+        if window[0] == "-d" || window[0] == "--distribution" {
+            return Some(window[1].clone());
+        }
+    }
+    None
+}
+
 /// Abre o shell local (ou uma distro WSL) num PTY e devolve o canal de comandos.
 pub fn spawn(
     app: AppHandle,
@@ -257,16 +291,26 @@ pub fn spawn(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let (shell_prog, shell_args, label) = if let Some(ref distro) = clean_distro {
+    let (shell_prog, shell_args, label, effective_distro) = if let Some(ref distro) = clean_distro
+    {
         (
-            "wsl.exe".to_string(),
+            resolve_wsl_executable(),
             vec!["-d".into(), distro.clone(), "--cd".into(), "~".into()],
             format!("wsl.exe -d {distro}"),
+            Some(distro.clone()),
         )
     } else {
-        let (prog, args) = resolve_shell(shell);
+        let (mut prog, args) = resolve_shell(shell);
+        if binary_stem(&prog) == "wsl" {
+            prog = resolve_wsl_executable();
+        }
+        let custom_distro = if binary_stem(&prog) == "wsl" {
+            extract_wsl_distro_from_args(&args)
+        } else {
+            None
+        };
         let label = prog.clone();
-        (prog, args, label)
+        (prog, args, label, custom_distro)
     };
 
     let pair = native_pty_system()
@@ -285,7 +329,7 @@ pub fn spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "fs-ssh");
-    if clean_distro.is_none() {
+    if effective_distro.is_none() && binary_stem(&shell_prog) != "wsl" {
         if let Some(home) = dirs::home_dir() {
             cmd.cwd(home);
         }
@@ -348,7 +392,7 @@ pub fn spawn(
         app,
         session_id,
         shell_prog,
-        clean_distro,
+        effective_distro,
         rx,
         out,
         out_rx,
@@ -504,8 +548,12 @@ fn build_local_command(
 ) -> tokio::process::Command {
     #[allow(unused_mut)]
     let mut cmd = if let Some(distro) = wsl_distro {
-        let mut c = tokio::process::Command::new("wsl.exe");
+        let mut c = tokio::process::Command::new(resolve_wsl_executable());
         c.args(["-d", distro, "--", "sh", "-lc", command]);
+        c
+    } else if binary_stem(shell) == "wsl" {
+        let mut c = tokio::process::Command::new(resolve_wsl_executable());
+        c.args(["--", "sh", "-lc", command]);
         c
     } else if is_powershell_binary(shell) {
         let mut c = tokio::process::Command::new(shell);
@@ -531,14 +579,26 @@ fn build_local_command(
 ///
 /// No Unix usa o shell em modo de login (`-lc`) para preservar o `PATH`;
 /// no Windows nativo usa PowerShell (`-NoLogo -NoProfile -NonInteractive -Command`)
-/// e no WSL encaminha via `wsl.exe -d <distro> -- sh -lc <command>`.
+/// e no WSL encaminha via `wsl.exe [-d <distro>] -- sh -lc <command>`.
 async fn run_local_command(
     shell: String,
     wsl_distro: Option<String>,
     command: String,
 ) -> Result<(u32, Vec<u8>), String> {
     let mut cmd = build_local_command(&shell, wsl_distro.as_deref(), &command);
-    let run = cmd.output();
+
+    let run = async {
+        match cmd.output().await {
+            Ok(out) => Ok(out),
+            #[cfg(not(windows))]
+            Err(_) => tokio::process::Command::new("/bin/sh")
+                .args(["-lc", &command])
+                .output()
+                .await,
+            #[cfg(windows)]
+            Err(e) => Err(e),
+        }
+    };
 
     match tokio::time::timeout(EXEC_TIMEOUT, run).await {
         Ok(Ok(out)) => {

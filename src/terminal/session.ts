@@ -8,7 +8,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { api, Channel } from "../lib/ipc";
-import { isLocalConnection, wslDistroName } from "../lib/types";
+import { isLocalConnection, WSL_CONNECTION_ID, wslDistroName } from "../lib/types";
 import type { AppError, SessionInfo, TerminalPalette } from "../lib/types";
 import type { ShiftEnterMode } from "../store/useAppStore";
 
@@ -132,15 +132,22 @@ export class TerminalSession {
     };
 
     const { cols, rows } = this.currentSize();
-    // O terminal local é uma "conexão" sintética: mesmo canal de saída, mas o
-    // backend abre um PTY em vez de uma sessão SSH.
+    // O terminal local e o WSL são "conexões" sintéticas: mesmo canal de saída,
+    // mas o backend abre um PTY local em vez de uma sessão SSH.
+    const distro = wslDistroName(this.connectionId);
+    const shellToUse =
+      this.connectionId === WSL_CONNECTION_ID
+        ? this.localShell?.trim() || "wsl ~"
+        : this.localShell;
+
     const info = isLocalConnection(this.connectionId)
       ? await api.localOpen(
           {
             cols,
             rows,
-            shell: this.localShell,
-            wslDistro: wslDistroName(this.connectionId),
+            shell: shellToUse,
+            wslDistro: distro,
+            connectionId: this.connectionId,
           },
           onOutput,
         )

@@ -26,6 +26,7 @@ import {
   activePaneOf,
   filterConnections,
   LOCAL_CONNECTION,
+  WSL_CONNECTION,
   useAppStore,
 } from "../store/useAppStore";
 import type { Connection, Folder } from "../lib/types";
@@ -59,6 +60,18 @@ export function Sidebar(props: SidebarProps) {
   const toggleFolderCollapsed = useAppStore((s) => s.toggleFolderCollapsed);
   const reloadFolders = useAppStore((s) => s.reloadFolders);
   const reloadConnections = useAppStore((s) => s.reloadConnections);
+  const wslAvailable = useAppStore((s) => s.wslAvailable);
+  const wslShell = useAppStore((s) => s.settings.wslShell);
+  const showWslPref = useAppStore((s) => s.settings.showWslInSidebar !== false);
+
+  const effectiveWslDistros = useMemo(() => {
+    if (!showWslPref) return [];
+    const custom = wslShell.trim() !== "";
+    if (wslDistros.length > 0) {
+      return custom ? [WSL_CONNECTION, ...wslDistros] : wslDistros;
+    }
+    return wslAvailable || custom ? [WSL_CONNECTION] : [];
+  }, [showWslPref, wslShell, wslDistros, wslAvailable]);
 
   const [menu, setMenu] = useState<{ conn: Connection; at: MenuPosition } | null>(null);
   const [folderMenu, setFolderMenu] = useState<{ folder: Folder; at: MenuPosition } | null>(
@@ -82,8 +95,8 @@ export function Sidebar(props: SidebarProps) {
     [connections, search],
   );
   const visibleWsl = useMemo(
-    () => filterConnections(wslDistros, search),
-    [wslDistros, search],
+    () => filterConnections(effectiveWslDistros, search),
+    [effectiveWslDistros, search],
   );
   const filtering = search.trim().length > 0;
   const collapsed = (id: string) => collapsedFolders.includes(id) && !filtering;
@@ -341,7 +354,7 @@ export function Sidebar(props: SidebarProps) {
               <ConnIcon name={LOCAL_CONNECTION.icon} size={16} color={LOCAL_CONNECTION.color} />
             </button>
           </Tooltip>
-          {wslDistros.map((d) => (
+          {effectiveWslDistros.map((d) => (
             <Tooltip
               key={d.id}
               content={
@@ -450,7 +463,7 @@ export function Sidebar(props: SidebarProps) {
         aria-label="Conexões"
         onKeyDown={onListKeyDown}
       >
-        {/* Fixo no topo: o shell da própria máquina, sempre a um clique. */}
+        {/* Fixo no topo: o shell da própria máquina e WSL, sempre a um clique. */}
         <button
           className="conn"
           data-conn-row

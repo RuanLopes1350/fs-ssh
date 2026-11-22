@@ -4,7 +4,7 @@ import { persist } from "zustand/middleware";
 import { api } from "../lib/ipc";
 import { isWindows } from "../lib/platform";
 import { terminals } from "../terminal/session";
-import { isLocalConnection, LOCAL_CONNECTION_ID } from "../lib/types";
+import { isLocalConnection, LOCAL_CONNECTION_ID, WSL_CONNECTION_ID } from "../lib/types";
 import type {
   Connection,
   ExplorerTarget,
@@ -93,8 +93,12 @@ export interface Settings {
   autoReconnect: boolean;
   /** Gravar a saída de toda sessão nova automaticamente. */
   autoRecord: boolean;
-  /** Shell do terminal local; vazio usa o `$SHELL` do sistema. */
+  /** Shell do terminal local; vazio usa o `$SHELL` do sistema (ou PowerShell no Windows). */
   localShell: string;
+  /** Comando do WSL; vazio usa `wsl ~`. */
+  wslShell: string;
+  /** Exibir atalho dedicado ao WSL na barra lateral. */
+  showWslInSidebar: boolean;
   /** Escurecer os painéis sem foco quando a aba está dividida. */
   dimInactivePanes: boolean;
   /** Guardar os comandos digitados no terminal (painel de histórico). */
@@ -125,6 +129,28 @@ export const LOCAL_CONNECTION: Connection = {
   isProduction: false,
   readOnly: false,
   notes: "",
+  createdAt: "",
+  lastUsedAt: null,
+  useCount: 0,
+};
+
+/** Conexão sintética do WSL genérico (fallback / comando customizado) — nunca vai para o banco. */
+export const WSL_CONNECTION: Connection = {
+  id: WSL_CONNECTION_ID,
+  name: "WSL (Linux)",
+  host: "WSL",
+  port: 0,
+  username: "",
+  authMethod: "auto",
+  identityId: null,
+  jumpHostId: null,
+  folderId: null,
+  color: "#e95420",
+  icon: "ubuntu",
+  themeId: null,
+  isProduction: false,
+  readOnly: false,
+  notes: "Subsistema Windows para Linux",
   createdAt: "",
   lastUsedAt: null,
   useCount: 0,
@@ -164,9 +190,9 @@ export function resolveConnection(
   id: string,
 ): Connection | undefined {
   if (id === LOCAL_CONNECTION_ID) return LOCAL_CONNECTION;
+  if (id === WSL_CONNECTION_ID) return WSL_CONNECTION;
   return wslDistros.find((d) => d.id === id) ?? connections.find((c) => c.id === id);
 }
-
 export const FALLBACK_PALETTE: TerminalPalette = {
   background: "#11141b",
   foreground: "#d8dee9",
@@ -287,6 +313,9 @@ interface AppStore {
   /** Conexões abertas na última sessão do app — base da restauração. */
   lastSessionConnectionIds: string[];
 
+  /** Disponibilidade de WSL no sistema (detectada via backend). */
+  wslAvailable: boolean;
+
   loadAll: () => Promise<void>;
   reloadConnections: () => Promise<void>;
   reloadFolders: () => Promise<void>;
@@ -380,6 +409,8 @@ export const useAppStore = create<AppStore>()(
         autoReconnect: true,
         autoRecord: false,
         localShell: "",
+        wslShell: "",
+        showWslInSidebar: true,
         dimInactivePanes: true,
         recordHistory: true,
         recordFormat: "text",
@@ -387,6 +418,8 @@ export const useAppStore = create<AppStore>()(
       },
       history: [],
       lastSessionConnectionIds: [],
+      wslAvailable:
+        typeof navigator !== "undefined" && /win/i.test(navigator.userAgent),
 
       loadAll: async () => {
         const [connections, folders, themes, snippets, distros] = await Promise.all([
@@ -406,6 +439,10 @@ export const useAppStore = create<AppStore>()(
         // A varredura de chaves toca o disco e o agente; fica fora do Promise.all
         // para não atrasar a primeira pintura da lista de conexões.
         void get().reloadIdentities();
+        void api
+          .wslInfo()
+          .then((info) => set({ wslAvailable: info.available }))
+          .catch(() => {});
       },
 
       reloadConnections: async () => {

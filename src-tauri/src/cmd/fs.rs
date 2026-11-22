@@ -102,18 +102,30 @@ pub struct ZipDownloadProgress {
 enum SessionEnv {
     Ssh,
     NativeLocal,
-    Wsl(String),
+    Wsl(Option<String>),
 }
 
 fn session_env(handle: &SessionHandle) -> SessionEnv {
     let cid = handle.info.connection_id.as_str();
     if cid == crate::local::LOCAL_CONNECTION_ID {
         SessionEnv::NativeLocal
+    } else if cid == crate::local::WSL_CONNECTION_ID {
+        SessionEnv::Wsl(None)
     } else if let Some(distro) = crate::local::wsl_distro_from_connection_id(cid) {
-        SessionEnv::Wsl(distro.to_string())
+        SessionEnv::Wsl(Some(distro.to_string()))
     } else {
         SessionEnv::Ssh
     }
+}
+
+fn wsl_command(distro: Option<&str>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(crate::local::resolve_wsl_executable());
+    if let Some(d) = distro {
+        cmd.args(["-d", d]);
+    }
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(crate::local::CREATE_NO_WINDOW);
+    cmd
 }
 
 fn is_win_local(handle: &SessionHandle) -> bool {
@@ -1102,7 +1114,7 @@ pub async fn fs_download(
             Ok(())
         }
         (ExplorerTarget::Host, SessionEnv::Wsl(distro)) => {
-            wsl_copy_to_local(&distro, &remote_path, &local_path).await
+            wsl_copy_to_local(distro.as_deref(), &remote_path, &local_path).await
         }
         (ExplorerTarget::Host, SessionEnv::Ssh) => {
             let s = handle.sftp().await?;
@@ -1186,7 +1198,7 @@ pub async fn fs_download(
                 let _ = handle.exec(format!("rm -rf -- {}", quote(&tmp_wsl))).await;
                 return Err(e);
             }
-            let res = wsl_copy_to_local(&distro, &tmp_wsl, &local_path).await;
+            let res = wsl_copy_to_local(distro.as_deref(), &tmp_wsl, &local_path).await;
             let _ = handle.exec(format!("rm -rf -- {}", quote(&tmp_wsl))).await;
             res
         }
@@ -1340,7 +1352,7 @@ pub async fn fs_download_zip(
             }
             SessionEnv::Wsl(ref distro) => {
                 download_zip_wsl(
-                    distro,
+                    distro.as_deref(),
                     &out_zip,
                     &local_path,
                     &tracker,
@@ -2035,19 +2047,17 @@ async fn download_zip_sftp(
 }
 
 async fn download_zip_wsl(
-    distro: &str,
+    distro: Option<&str>,
     wsl_zip: &str,
     local_path: &str,
     tracker: &ZipProgressTracker,
     cancel: &AtomicBool,
     on_progress: &IpcChannel<ZipDownloadProgress>,
 ) -> AppResult<()> {
-    let mut cmd = tokio::process::Command::new("wsl.exe");
-    cmd.args(["-d", distro, "--", "cat", "--", wsl_zip])
+    let mut cmd = wsl_command(distro);
+    cmd.args(["--", "cat", "--", wsl_zip])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(crate::local::CREATE_NO_WINDOW);
 
     let mut child = cmd.spawn()?;
     let mut stdout = child
@@ -2137,7 +2147,7 @@ pub async fn fs_upload(
             Ok(dest)
         }
         (ExplorerTarget::Host, SessionEnv::Wsl(distro)) => {
-            wsl_copy_from_local(&distro, &local_path, &dest).await?;
+            wsl_copy_from_local(distro.as_deref(), &local_path, &dest).await?;
             Ok(dest)
         }
         (ExplorerTarget::Host, SessionEnv::Ssh) => {
@@ -2192,7 +2202,7 @@ pub async fn fs_upload(
         (ExplorerTarget::Docker { id, .. }, SessionEnv::Wsl(distro)) => {
             validate_container_id(&id)?;
             let tmp_wsl = format!("/tmp/fs-ssh-up-{}", uuid::Uuid::new_v4());
-            wsl_copy_from_local(&distro, &local_path, &tmp_wsl).await?;
+            wsl_copy_from_local(distro.as_deref(), &local_path, &tmp_wsl).await?;
             let cp = exec_docker_checked(
                 &handle,
                 docker_host_cmd(
@@ -2373,7 +2383,7 @@ async fn write_back_target(
 
     match (target, session_env(&handle)) {
         (ExplorerTarget::Host, SessionEnv::Wsl(distro)) => {
-            wsl_copy_from_local(&distro, &local_str, remote).await
+            wsl_copy_from_local(distro.as_deref(), &local_str, remote).await
         }
         (ExplorerTarget::Docker { id, .. }, SessionEnv::Ssh) => {
             validate_container_id(id)?;
@@ -2424,7 +2434,7 @@ async fn write_back_target(
         (ExplorerTarget::Docker { id, .. }, SessionEnv::Wsl(distro)) => {
             validate_container_id(id)?;
             let tmp_wsl = format!("/tmp/fs-ssh-up-{}", uuid::Uuid::new_v4());
-            wsl_copy_from_local(&distro, &local_str, &tmp_wsl).await?;
+            wsl_copy_from_local(distro.as_deref(), &local_str, &tmp_wsl).await?;
             let write_cmd = format!(
                 "{UNIX_PATH_PREFIX}; docker exec -i {id} sh -c {} < {} 2>&1 || docker cp {} {id}:{} 2>&1",
                 quote(&format!("cat > {}", quote(remote))),
@@ -2472,13 +2482,15 @@ async fn upload_file_sftp_private(
     Ok(())
 }
 
-async fn wsl_copy_to_local(distro: &str, wsl_path: &str, local_path: &str) -> AppResult<()> {
-    let mut cmd = tokio::process::Command::new("wsl.exe");
-    cmd.args(["-d", distro, "--", "cat", "--", wsl_path])
+async fn wsl_copy_to_local(
+    distro: Option<&str>,
+    wsl_path: &str,
+    local_path: &str,
+) -> AppResult<()> {
+    let mut cmd = wsl_command(distro);
+    cmd.args(["--", "cat", "--", wsl_path])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(crate::local::CREATE_NO_WINDOW);
 
     let mut child = cmd.spawn()?;
     let mut stdout = child
@@ -2501,20 +2513,15 @@ async fn wsl_copy_to_local(distro: &str, wsl_path: &str, local_path: &str) -> Ap
     Ok(())
 }
 
-async fn wsl_copy_from_local(distro: &str, local_path: &str, wsl_dest: &str) -> AppResult<()> {
-    let mut cmd = tokio::process::Command::new("wsl.exe");
-    cmd.args([
-        "-d",
-        distro,
-        "--",
-        "sh",
-        "-c",
-        &format!("cat > {}", quote(wsl_dest)),
-    ])
-    .stdin(Stdio::piped())
-    .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(crate::local::CREATE_NO_WINDOW);
+async fn wsl_copy_from_local(
+    distro: Option<&str>,
+    local_path: &str,
+    wsl_dest: &str,
+) -> AppResult<()> {
+    let mut cmd = wsl_command(distro);
+    cmd.args(["--", "sh", "-c", &format!("cat > {}", quote(wsl_dest))])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd.spawn()?;
     let mut stdin = child

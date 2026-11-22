@@ -263,6 +263,7 @@ pub async fn local_open(
     cols: u16,
     rows: u16,
     shell: Option<String>,
+    connection_id: Option<String>,
     wsl_distro: Option<String>,
     on_output: IpcChannel<InvokeResponseBody>,
 ) -> AppResult<SessionInfo> {
@@ -282,11 +283,16 @@ pub async fn local_open(
         on_output,
     )?;
 
-    let (connection_id, host, log_label) = match clean_distro {
+    let (conn_id, host, log_label) = match clean_distro {
         Some(d) => (
             format!("{}{d}", crate::local::WSL_CONNECTION_PREFIX),
             format!("wsl:{d}"),
             format!("WSL ({d})"),
+        ),
+        None if connection_id.as_deref() == Some(crate::local::WSL_CONNECTION_ID) => (
+            crate::local::WSL_CONNECTION_ID.to_string(),
+            "wsl".into(),
+            "WSL (Linux)".to_string(),
         ),
         None => (
             crate::local::LOCAL_CONNECTION_ID.to_string(),
@@ -301,7 +307,7 @@ pub async fn local_open(
 
     let info = SessionInfo {
         session_id: session_id.clone(),
-        connection_id,
+        connection_id: conn_id,
         host,
         username,
         fingerprint: String::new(),
@@ -1266,6 +1272,49 @@ pub async fn ssh_ping(state: State<'_, AppState>, session_id: String) -> AppResu
         .await
         .map(|_| ())
         .map_err(|_| AppError::NoSession(session_id))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslInfo {
+    pub available: bool,
+    pub distros: Vec<String>,
+    pub default_distro: Option<String>,
+}
+
+#[tauri::command]
+pub fn wsl_info() -> WslInfo {
+    #[cfg(target_os = "windows")]
+    {
+        let wsl_path = crate::local::resolve_wsl_executable();
+        let exists = std::path::Path::new(&wsl_path).exists()
+            || std::path::Path::new(r"C:\Windows\System32\wsl.exe").exists();
+        if !exists {
+            return WslInfo {
+                available: false,
+                distros: vec![],
+                default_distro: None,
+            };
+        }
+        let distros: Vec<String> = crate::local::list_wsl_distros()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        let default_distro = distros.first().cloned();
+        WslInfo {
+            available: true,
+            distros,
+            default_distro,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        WslInfo {
+            available: false,
+            distros: vec![],
+            default_distro: None,
+        }
+    }
 }
 
 #[cfg(test)]

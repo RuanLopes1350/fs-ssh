@@ -3,7 +3,7 @@ import { CornerDownLeft, Server, TerminalSquare } from "lucide-react";
 
 import { ConnIcon } from "./Icon";
 import { modKey } from "../lib/platform";
-import { LOCAL_CONNECTION, useAppStore } from "../store/useAppStore";
+import { LOCAL_CONNECTION, WSL_CONNECTION, useAppStore } from "../store/useAppStore";
 import type { Connection, Snippet } from "../lib/types";
 
 export type PaletteAction =
@@ -35,6 +35,9 @@ export function CommandPalette({
   const connections = useAppStore((s) => s.connections);
   const wslDistros = useAppStore((s) => s.wslDistros);
   const snippets = useAppStore((s) => s.snippets);
+  const wslAvailable = useAppStore((s) => s.wslAvailable);
+  const wslShell = useAppStore((s) => s.settings.wslShell);
+  const showWslPref = useAppStore((s) => s.settings.showWslInSidebar !== false);
   const [q, setQ] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -45,11 +48,20 @@ export function CommandPalette({
     const query = q.trim().toLowerCase();
     const match = (s: string) => s.toLowerCase().includes(query);
 
+    const wslEntries = !showWslPref
+      ? []
+      : wslDistros.length > 0
+        ? wslShell.trim()
+          ? [WSL_CONNECTION, ...wslDistros]
+          : wslDistros
+        : wslAvailable || wslShell.trim()
+          ? [WSL_CONNECTION]
+          : [];
     const conns: PaletteAction[] =
       only === "snippets"
         ? []
         : // O terminal local e as distros WSL entram na lista como qualquer servidor.
-          [LOCAL_CONNECTION, ...wslDistros, ...connections]
+          [LOCAL_CONNECTION, ...wslEntries, ...connections]
             .filter((c) => !query || match(c.name) || match(c.host) || match(c.username))
             .slice(0, 20)
             .map((connection) => ({ type: "connect", connection }));
@@ -62,7 +74,7 @@ export function CommandPalette({
       : [];
 
     return [...conns, ...snips];
-  }, [q, connections, wslDistros, snippets, hasSession, only]);
+  }, [q, connections, wslDistros, snippets, hasSession, only, showWslPref, wslShell, wslAvailable]);
 
   useEffect(() => setIndex(0), [q]);
 
