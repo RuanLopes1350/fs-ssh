@@ -152,8 +152,8 @@ export const WSL_CONNECTION: Connection = {
   identityId: null,
   jumpHostId: null,
   folderId: null,
-  color: "#e95420",
-  icon: "ubuntu",
+  color: "#f97316",
+  icon: "wsl:linux",
   themeId: null,
   isProduction: false,
   readOnly: false,
@@ -186,7 +186,9 @@ export function wslDistroToConnection(d: WslDistro): Connection {
     name: d.name,
     host: "WSL",
     color: WSL_ICON_COLORS[d.icon] ?? "#f97316",
-    icon: d.icon || "linux",
+    // Prefixo `wsl:`: o ícone da distro com a marca do WSL no canto, para
+    // um "Ubuntu" do WSL não se confundir com um servidor Ubuntu por SSH.
+    icon: `wsl:${d.icon || "linux"}`,
   };
 }
 
@@ -510,8 +512,7 @@ export const useAppStore = create<AppStore>()(
       },
       history: [],
       lastSessionConnectionIds: [],
-      wslAvailable:
-        typeof navigator !== "undefined" && /win/i.test(navigator.userAgent),
+      wslAvailable: false,
 
       loadAll: async () => {
         const [connections, folders, themes, snippets, distros] = await Promise.all([
@@ -524,6 +525,9 @@ export const useAppStore = create<AppStore>()(
         set({
           connections,
           wslDistros: distros.map(wslDistroToConnection),
+          // Havendo distros, cada uma aparece por conta própria; sem nenhuma,
+          // não há WSL para oferecer.
+          wslAvailable: distros.length > 0,
           folders,
           themes,
           snippets,
@@ -531,10 +535,6 @@ export const useAppStore = create<AppStore>()(
         // A varredura de chaves toca o disco e o agente; fica fora do Promise.all
         // para não atrasar a primeira pintura da lista de conexões.
         void get().reloadIdentities();
-        void api
-          .wslInfo()
-          .then((info) => set({ wslAvailable: info.available }))
-          .catch(() => {});
       },
 
       reloadConnections: async () => {

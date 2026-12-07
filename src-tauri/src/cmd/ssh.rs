@@ -1429,7 +1429,9 @@ fn wsl_info_blocking() -> WslInfo {
             .collect();
         let default_distro = distros.first().cloned();
         WslInfo {
-            available: true,
+            // O `wsl.exe` existe em todo Windows recente, com ou sem WSL
+            // instalado: o que conta é haver ao menos uma distro.
+            available: !distros.is_empty(),
             distros,
             default_distro,
         }

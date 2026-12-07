@@ -131,9 +131,16 @@ pub fn parse_wsl_list_output(bytes: &[u8]) -> Vec<WslDistro> {
         if name.is_empty() {
             continue;
         }
-        if name.eq_ignore_ascii_case("docker-desktop")
-            || name.eq_ignore_ascii_case("docker-desktop-data")
-        {
+        // Nome de distro não tem espaço. Uma linha com espaço é prosa do
+        // próprio `wsl.exe` ("O Subsistema do Windows para Linux não tem
+        // distribuições instaladas…"), que algumas versões imprimem com
+        // código de saída 0 — e que viraria uma "distro" fantasma na lista.
+        if name.chars().any(char::is_whitespace) {
+            continue;
+        }
+        // Distros de serviço, sem shell de usuário que valha abrir.
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("docker-desktop") || lower.starts_with("rancher-desktop") {
             continue;
         }
         let icon = distro_icon(&name).to_string();
@@ -722,6 +729,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn lists_each_wsl_distro_on_its_own_and_ignores_prose() {
+        let raw = "Ubuntu\r\nDebian\r\nkali-linux\r\nrancher-desktop\r\nUbuntu-22.04\r\n";
+        let bytes: Vec<u8> = raw.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let parsed = parse_wsl_list_output(&bytes);
+        let names: Vec<&str> = parsed.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Ubuntu", "Debian", "kali-linux", "Ubuntu-22.04"]);
+        let ids: Vec<&str> = parsed.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["__wsl__:Ubuntu", "__wsl__:Debian", "__wsl__:kali-linux", "__wsl__:Ubuntu-22.04"]
+        );
+        let icons: Vec<&str> = parsed.iter().map(|d| d.icon.as_str()).collect();
+        assert_eq!(icons, ["ubuntu", "debian", "kali", "ubuntu"]);
+
+        let prose = "O Subsistema do Windows para Linux não tem distribuições instaladas.\r\n";
+        let bytes: Vec<u8> = prose.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        assert!(parse_wsl_list_output(&bytes).is_empty());
     }
 
     #[test]

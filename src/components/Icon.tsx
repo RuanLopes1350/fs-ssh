@@ -515,7 +515,11 @@ export const ICON_GROUPS: { label: string; names: string[] }[] = [
 
 export const ICON_NAMES = ICON_GROUPS.flatMap((g) => g.names);
 
+/** Ícones de distros do WSL: `wsl:<distro>` (veja `ConnIcon`). */
+const WSL_PREFIX = "wsl:";
+
 export function iconLabel(name: string): string {
+  if (name.startsWith(WSL_PREFIX)) return `${iconLabel(name.slice(WSL_PREFIX.length))} (WSL)`;
   return (
     BRANDS[name]?.title ?? CUSTOM[name]?.title ?? GENERIC_LABELS[name] ?? name
   );
@@ -530,6 +534,46 @@ export function ConnIcon({
   size?: number;
   color?: string;
 }) {
+  // Distro do WSL: o ícone da distro com o Tux (a marca do WSL) no canto.
+  // Sem distro reconhecida sobra só o Tux, que já diz "Linux no Windows".
+  if (name.startsWith(WSL_PREFIX)) {
+    const distro = name.slice(WSL_PREFIX.length);
+    if (distro === "linux" || !(BRANDS[distro] || CUSTOM[distro])) {
+      return <ConnIcon name="linux" size={size} color={color} />;
+    }
+    const badge = Math.max(9, Math.round(size * 0.6));
+    return (
+      <span
+        role="img"
+        aria-label={iconLabel(name)}
+        style={{
+          position: "relative",
+          display: "inline-flex",
+          flex: "none",
+          width: size,
+          height: size,
+        }}
+      >
+        <ConnIcon name={distro} size={size} color={color} />
+        <span
+          aria-hidden
+          style={{
+            position: "absolute",
+            right: -badge * 0.45,
+            bottom: -badge * 0.4,
+            display: "flex",
+            padding: 1,
+            borderRadius: "35%",
+            background: "var(--bg-raised)",
+            color: "var(--text)",
+          }}
+        >
+          <ConnIcon name="linux" size={badge} />
+        </span>
+      </span>
+    );
+  }
+
   const brand = BRANDS[name];
   const custom = CUSTOM[name];
 
