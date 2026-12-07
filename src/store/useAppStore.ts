@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 
 import { api } from "../lib/ipc";
 import { isWindows } from "../lib/platform";
@@ -401,6 +401,78 @@ function mapActivePane(
   );
 }
 
+/**
+ * Armazenamento do `persist` que só toca o disco quando precisa.
+ *
+ * O padrão do zustand serializa e grava o estado persistido a cada `set` do
+ * store — inclusive os que não mexem em nada persistido, como arrastar o
+ * divisor de painéis (um `set` por movimento do mouse) ou cada mudança de
+ * status de uma sessão. Com o histórico de comandos no pacote, isso era
+ * serializar até mil entradas e gravar no localStorage, de forma síncrona,
+ * dezenas de vezes por segundo.
+ *
+ * Aqui a gravação é pulada quando nenhum campo persistido mudou (comparação
+ * por referência, sem serializar) e, quando mudou, as mudanças de uma rajada
+ * viram uma gravação só.
+ */
+function lazyLocalStorage<S extends object>(delayMs = 400): PersistStorage<S> {
+  let lastState: S | null = null;
+  let pending: { name: string; value: StorageValue<S> } | null = null;
+  let timer: number | undefined;
+
+  const flush = () => {
+    window.clearTimeout(timer);
+    timer = undefined;
+    if (!pending) return;
+    const { name, value } = pending;
+    pending = null;
+    try {
+      localStorage.setItem(name, JSON.stringify(value));
+    } catch {
+      // Cota cheia ou armazenamento indisponível: as preferências seguem
+      // valendo nesta execução, só não sobrevivem ao fechamento.
+    }
+  };
+
+  // O que estiver esperando a vez é gravado antes de a janela sumir.
+  window.addEventListener("pagehide", flush);
+  window.addEventListener("beforeunload", flush);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flush();
+  });
+
+  return {
+    getItem: (name) => {
+      try {
+        const raw = localStorage.getItem(name);
+        return raw ? (JSON.parse(raw) as StorageValue<S>) : null;
+      } catch {
+        return null;
+      }
+    },
+    setItem: (name, value) => {
+      const state = value.state;
+      const prev = lastState;
+      if (
+        prev &&
+        (Object.keys(state) as (keyof S)[]).every((k) => Object.is(prev[k], state[k]))
+      ) {
+        return;
+      }
+      lastState = state;
+      pending = { name, value };
+      // Sem reiniciar o relógio a cada mudança: uma rajada longa não adia a
+      // gravação indefinidamente.
+      timer ??= window.setTimeout(flush, delayMs);
+    },
+    removeItem: (name) => {
+      pending = null;
+      lastState = null;
+      localStorage.removeItem(name);
+    },
+  };
+}
+
 export const useAppStore = create<AppStore>()(
   persist(
     (set, get) => ({
@@ -717,6 +789,7 @@ export const useAppStore = create<AppStore>()(
     }),
     {
       name: "fs-ssh-ui",
+      storage: lazyLocalStorage(),
       // Só preferências, o snapshot da sessão e o histórico de comandos — nunca
       // dados do catálogo (vêm do SQLite) nem segredos. O histórico guarda o que
       // foi digitado no prompt (senha não passa por aqui: o terminal só registra
