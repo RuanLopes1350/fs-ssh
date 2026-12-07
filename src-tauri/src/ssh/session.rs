@@ -22,6 +22,17 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 /// Descarrega antes do tick quando o buffer cresce demais, para não segurar
 /// memória nem atrasar rajadas grandes.
 const FLUSH_BYTES: usize = 64 * 1024;
+/// Saída entregue e ainda não desenhada a partir da qual a sessão para de ler
+/// o terminal, e o nível em que volta a ler.
+///
+/// Sem isso um comando que despeja texto mais rápido do que a tela desenha
+/// enche uma fila sem teto no webview: o Ctrl-C mata o comando no servidor,
+/// mas a tela ainda leva o tempo da fila inteira para mostrar isso.
+const FLOW_HIGH: u64 = 512 * 1024;
+const FLOW_LOW: u64 = 128 * 1024;
+/// Sem nenhuma confirmação por este tempo, a sessão desiste de esperar a tela
+/// e volta ao comportamento antigo — melhor uma fila do que um terminal mudo.
+const FLOW_STALL: Duration = Duration::from_secs(5);
 /// Comandos curtos (`Exec`) com canal aberto ao mesmo tempo, por sessão.
 ///
 /// O OpenSSH aceita 10 canais de sessão por conexão (`MaxSessions`), e o
@@ -113,6 +124,8 @@ fn open_error(e: russh::Error) -> String {
 
 pub enum SessionCmd {
     Write(Vec<u8>),
+    /// O terminal terminou de desenhar esta quantidade de bytes da saída.
+    Ack(u64),
     Resize { cols: u32, rows: u32 },
     OpenSftp(oneshot::Sender<Result<Arc<SftpSession>, String>>),
     /// Executa um comando em um canal exec separado (fora do PTY do usuário) e
@@ -447,19 +460,68 @@ where
     let mut jobs = futures::stream::FuturesUnordered::new();
     let slots = ChannelSlots::new();
 
+    // Teclado e resize a caminho do servidor. Saem um de cada vez, em ordem,
+    // sem prender o laço: ele precisa continuar atendendo as confirmações da
+    // tela mesmo com um envio parado.
+    enum Outgoing {
+        Data(Vec<u8>),
+        Resize(u32, u32),
+    }
+    let write = &write;
+    let mut outbox: std::collections::VecDeque<Outgoing> = Default::default();
+    let mut sending: Option<
+        std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>,
+    > = None;
+
+    // Contrapressão: bytes entregues à tela e ainda não confirmados.
+    let mut unacked: u64 = 0;
+    let mut paused = false;
+    let mut last_ack = tokio::time::Instant::now();
+    let mut flow_control = true;
+
     loop {
+        if sending.is_none() {
+            sending = outbox.pop_front().map(|item| {
+                Box::pin(async move {
+                    match item {
+                        Outgoing::Data(data) => write.data_bytes(data).await.is_ok(),
+                        Outgoing::Resize(cols, rows) => {
+                            let _ = write.window_change(cols, rows, 0, 0).await;
+                            true
+                        }
+                    }
+                }) as std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>>
+            });
+        }
+
+        if flow_control {
+            if !paused && unacked > FLOW_HIGH {
+                paused = true;
+                last_ack = tokio::time::Instant::now();
+            } else if paused && unacked < FLOW_LOW {
+                paused = false;
+            } else if paused && last_ack.elapsed() > FLOW_STALL {
+                tracing::warn!("terminal sem confirmar a saída; contrapressão desligada");
+                flow_control = false;
+                paused = false;
+            }
+        }
+        // Com tecla a enviar a leitura segue mesmo em pausa: a biblioteca usa
+        // uma task só para ler e escrever na conexão, e ela fica presa
+        // enquanto ninguém lê este canal — o Ctrl-C nunca sairia.
+        let reading = !paused || sending.is_some();
+
         tokio::select! {
             biased;
 
             cmd = rx.recv() => match cmd {
-                Some(SessionCmd::Write(data)) => {
-                    if write.data_bytes(data).await.is_err() {
-                        reason = "canal fechado na escrita".to_string();
-                        break;
-                    }
-                }
+                Some(SessionCmd::Write(data)) => outbox.push_back(Outgoing::Data(data)),
                 Some(SessionCmd::Resize { cols, rows }) => {
-                    let _ = write.window_change(cols, rows, 0, 0).await;
+                    outbox.push_back(Outgoing::Resize(cols, rows));
+                }
+                Some(SessionCmd::Ack(n)) => {
+                    unacked = unacked.saturating_sub(n);
+                    last_ack = tokio::time::Instant::now();
                 }
                 Some(SessionCmd::Record { path, format, cols, rows, reply }) => {
                     let _ = reply.send(recorder.set(path, &format, cols, rows));
@@ -480,11 +542,20 @@ where
 
             Some(()) = jobs.next(), if !jobs.is_empty() => {}
 
-            msg = read.wait() => match msg {
+            sent = async { sending.as_mut().expect("guardado pelo if").await }, if sending.is_some() => {
+                sending = None;
+                if !sent {
+                    reason = "canal fechado na escrita".to_string();
+                    break;
+                }
+            }
+
+            msg = read.wait(), if reading => match msg {
                 Some(ChannelMsg::Data { data }) => {
                     recorder.write(&data);
                     buf.extend_from_slice(&data);
                     if buf.len() >= FLUSH_BYTES {
+                        unacked += buf.len() as u64;
                         flush(&mut out, &mut buf);
                     }
                 }
@@ -494,6 +565,7 @@ where
                     recorder.write(&data);
                     buf.extend_from_slice(&data);
                     if buf.len() >= FLUSH_BYTES {
+                        unacked += buf.len() as u64;
                         flush(&mut out, &mut buf);
                     }
                 }
@@ -513,6 +585,7 @@ where
 
             _ = ticker.tick() => {
                 if !buf.is_empty() {
+                    unacked += buf.len() as u64;
                     flush(&mut out, &mut buf);
                 }
             }
@@ -638,6 +711,7 @@ async fn run_job<H: russh::client::Handler>(
         // Escrita, resize, gravação e encerramento são atendidos no próprio
         // laço: dependem do canal do terminal ou do estado dele.
         SessionCmd::Write(_)
+        | SessionCmd::Ack(_)
         | SessionCmd::Resize { .. }
         | SessionCmd::Record { .. }
         | SessionCmd::Close => {}
@@ -881,6 +955,141 @@ mod bench {
                 return t.elapsed();
             }
         }
+    }
+
+    /// Avisa o laço de que a "tela" terminou de desenhar `n` bytes.
+    async fn ack(tx: &mpsc::Sender<SessionCmd>, n: usize) {
+        tx.send(SessionCmd::Ack(n as u64)).await.expect("ack");
+    }
+
+    /// O caso do `seq 1 20000000`: a saída chega mais rápido do que a tela
+    /// desenha, e o usuário aperta Ctrl-C no meio.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "precisa de um servidor SSH (veja o comentário do módulo)"]
+    async fn flood_bench() {
+        /// Velocidade da tela simulada, em bytes por segundo.
+        const SCREEN: f64 = 2.0 * 1024.0 * 1024.0;
+
+        let handle = crate::ssh::test_server::connect().await;
+        let channel = handle.channel_open_session().await.expect("canal");
+        channel
+            .request_pty(true, "xterm-256color", 120, 40, 0, 0, &[])
+            .await
+            .expect("pty");
+        channel.request_shell(true).await.expect("shell");
+
+        let (tx, rx) = mpsc::channel(256);
+        let (out_tx, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let q = queued.clone();
+        let task = tokio::spawn(run_session_core(handle, channel, rx, move |b| {
+            q.fetch_add(b.len(), std::sync::atomic::Ordering::Relaxed);
+            let _ = out_tx.send(b);
+        }));
+
+        tx.send(SessionCmd::Write(b"seq 1 400000000\n".to_vec())).await.expect("write");
+
+        let started = Instant::now();
+        let mut pressed: Option<Instant> = None;
+        let mut drawn = 0usize;
+        let mut drawn_at_press = 0usize;
+        let mut peak = 0usize;
+        let mut tail = String::new();
+        let mut panel: Option<tokio::task::JoinHandle<Duration>> = None;
+        let stopped = loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(90), out.recv())
+                .await
+                .expect("a saída não parou em 90 s")
+                .expect("sessão caiu");
+            // A "tela": leva tempo proporcional ao que recebeu.
+            tokio::time::sleep(Duration::from_secs_f64(chunk.len() as f64 / SCREEN)).await;
+            let waiting = queued.fetch_sub(chunk.len(), std::sync::atomic::Ordering::Relaxed);
+            peak = peak.max(waiting);
+            drawn += chunk.len();
+            ack(&tx, chunk.len()).await;
+
+            if pressed.is_none() && started.elapsed() > Duration::from_secs(4) {
+                tx.send(SessionCmd::Write(vec![0x03])).await.expect("ctrl-c");
+                tx.send(SessionCmd::Write(b"echo fim-$((700000+1))\n".to_vec()))
+                    .await
+                    .expect("write");
+                pressed = Some(Instant::now());
+                drawn_at_press = drawn;
+            }
+            // Um painel pedindo algo no meio da enxurrada.
+            if panel.is_none() && started.elapsed() > Duration::from_secs(2) {
+                let (reply, rx) = oneshot::channel();
+                tx.send(SessionCmd::Exec { command: "true".into(), reply }).await.expect("exec");
+                let t = Instant::now();
+                panel = Some(tokio::spawn(async move {
+                    rx.await.expect("reply").expect("exec");
+                    t.elapsed()
+                }));
+            }
+            tail.push_str(&String::from_utf8_lossy(&chunk));
+            if tail.contains("fim-700001") {
+                break pressed.expect("ctrl-c").elapsed();
+            }
+            let keep = tail.len().saturating_sub(64);
+            let keep = (keep..=tail.len()).find(|&i| tail.is_char_boundary(i)).unwrap_or(0);
+            tail.drain(..keep);
+        };
+        println!("do Ctrl-C até a tela parar:      {:>7.1} s", stopped.as_secs_f64());
+        println!(
+            "desenhado depois do Ctrl-C:      {:>7.1} MiB",
+            (drawn - drawn_at_press) as f64 / 1048576.0
+        );
+        println!("fila máxima esperando a tela:    {:>7.1} MiB", peak as f64 / 1048576.0);
+        let panel = tokio::time::timeout(Duration::from_secs(20), panel.expect("exec"))
+            .await
+            .expect("o comando do painel não voltou")
+            .expect("task");
+        println!("comando de painel na enxurrada:  {:>7.2} s", panel.as_secs_f64());
+
+        tx.send(SessionCmd::Close).await.expect("close");
+        let _ = task.await;
+    }
+
+    /// Uma tela que nunca confirma nada (janela travada, frontend antigo) não
+    /// pode deixar o terminal mudo: depois de `FLOW_STALL` a saída volta.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "precisa de um servidor SSH (veja o comentário do módulo)"]
+    async fn flood_without_acks_bench() {
+        let handle = crate::ssh::test_server::connect().await;
+        let channel = handle.channel_open_session().await.expect("canal");
+        channel
+            .request_pty(true, "xterm-256color", 120, 40, 0, 0, &[])
+            .await
+            .expect("pty");
+        channel.request_shell(true).await.expect("shell");
+        let (tx, rx) = mpsc::channel(256);
+        let (out_tx, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
+        let task = tokio::spawn(run_session_core(handle, channel, rx, move |b| {
+            let _ = out_tx.send(b);
+        }));
+
+        // ~3,5 MiB: bem acima de FLOW_HIGH.
+        tx.send(SessionCmd::Write(b"seq 1 500000; echo fim-$((700000+2))\n".to_vec()))
+            .await
+            .expect("write");
+        let t = Instant::now();
+        let mut tail = String::new();
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(30), out.recv())
+                .await
+                .expect("o terminal ficou mudo sem confirmações")
+                .expect("sessão caiu");
+            tail.push_str(&String::from_utf8_lossy(&chunk));
+            if tail.contains("fim-700002") {
+                break;
+            }
+            let keep = tail.len().saturating_sub(64);
+            let keep = (keep..=tail.len()).find(|&i| tail.is_char_boundary(i)).unwrap_or(0);
+            tail.drain(..keep);
+        }
+        println!("sem confirmações, saída completa em {:.1} s", t.elapsed().as_secs_f64());
+        tx.send(SessionCmd::Close).await.expect("close");
+        let _ = task.await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -135,6 +135,7 @@ export const api = {
 
   sshWrite: (sessionId: string, data: number[]) =>
     invoke<void>("ssh_write", { sessionId, data }),
+  sshAck: (sessionId: string, bytes: number) => invoke<void>("ssh_ack", { sessionId, bytes }),
   sshResize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("ssh_resize", { sessionId, cols, rows }),
   sshDisconnect: (sessionId: string) => invoke<void>("ssh_disconnect", { sessionId }),

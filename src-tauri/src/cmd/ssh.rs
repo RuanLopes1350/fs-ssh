@@ -169,6 +169,17 @@ pub async fn ssh_write(
     state.sessions.get(&session_id).await?.write(data).await
 }
 
+/// O terminal avisa quantos bytes da saída já desenhou (veja `FLOW_HIGH` em
+/// `ssh/session.rs`). Sessão que já caiu não é erro: a confirmação só chegou
+/// tarde.
+#[tauri::command]
+pub async fn ssh_ack(state: State<'_, AppState>, session_id: String, bytes: u64) -> AppResult<()> {
+    if let Ok(handle) = state.sessions.get(&session_id).await {
+        let _ = handle.send(SessionCmd::Ack(bytes)).await;
+    }
+    Ok(())
+}
+
 /// Liga/desliga o modo somente leitura da sessão em curso.
 #[tauri::command]
 pub async fn ssh_set_read_only(

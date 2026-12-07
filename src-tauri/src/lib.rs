@@ -103,6 +103,7 @@ pub fn run() {
             // sessões ssh
             cmd::ssh::ssh_connect,
             cmd::ssh::ssh_write,
+            cmd::ssh::ssh_ack,
             cmd::ssh::ssh_resize,
             cmd::ssh::ssh_disconnect,
             cmd::ssh::ssh_sessions,

@@ -497,6 +497,8 @@ async fn run_local_session(
                 Some(SessionCmd::TcpipForward { reply, .. }) => {
                     let _ = reply.send(Err("túneis exigem uma sessão SSH".into()));
                 }
+                // O PTY local não usa as confirmações da tela.
+                Some(SessionCmd::Ack(_)) => {}
                 Some(SessionCmd::Close) => {
                     reason = "encerrada pelo usuário".to_string();
                     break;

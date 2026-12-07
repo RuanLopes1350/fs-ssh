@@ -13,6 +13,8 @@ import type { AppError, SessionInfo, TerminalPalette } from "../lib/types";
 import type { ShiftEnterMode } from "../store/useAppStore";
 
 const encoder = new TextEncoder();
+/** A cada quantos bytes processados o terminal avisa o backend (veja `drawn`). */
+const ACK_BYTES = 64 * 1024;
 
 /** Marcadores do bracketed paste, que o xterm põe em volta do texto colado. */
 const PASTE_START = "\x1b[200~";
@@ -128,7 +130,8 @@ export class TerminalSession {
     onOutput.onmessage = (buf) => {
       // Uint8Array direto: o xterm decodifica UTF-8 internamente e evita o
       // custo de montar uma string intermediária no JS.
-      this.term.write(new Uint8Array(buf));
+      const size = buf.byteLength;
+      this.term.write(new Uint8Array(buf), () => this.drawn(size));
     };
 
     const { cols, rows } = this.currentSize();
@@ -157,6 +160,8 @@ export class TerminalSession {
         );
     this.info = info;
     this.closed = false;
+    // Saída que chegou antes de a conexão devolver o id da sessão.
+    this.drawn(0);
 
     // Entre pedir a conexão e o handshake terminar, o terminal já foi montado
     // e medido — o PTY foi aberto com o tamanho de antes (tipicamente 80x24) e
@@ -358,6 +363,25 @@ export class TerminalSession {
     }
     for (const b of bytes) this.pendingInput.push(b);
     void this.drainInput(this.info.sessionId);
+  }
+
+  /** Bytes da saída já processados pelo xterm e ainda não avisados ao backend. */
+  private drawnPending = 0;
+
+  /**
+   * Avisa o backend do que a tela já deu conta.
+   *
+   * É o que deixa a sessão parar de ler o servidor quando a saída chega mais
+   * rápido do que o xterm processa — sem isso a fila cresce sem teto e um
+   * Ctrl-C só aparece depois de tudo que já estava a caminho. Vai em blocos
+   * para não virar um pedido por pedaço de saída.
+   */
+  private drawn(bytes: number) {
+    this.drawnPending += bytes;
+    if (this.drawnPending < ACK_BYTES || !this.info || this.closed) return;
+    const n = this.drawnPending;
+    this.drawnPending = 0;
+    void api.sshAck(this.info.sessionId, n).catch(() => {});
   }
 
   /** Digitação esperando a vez de ir para o backend. */
