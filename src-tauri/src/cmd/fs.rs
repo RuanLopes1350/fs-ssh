@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use chrono::{Datelike, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
-use russh_sftp::protocol::OpenFlags;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel as IpcChannel;
 use tauri::{AppHandle, Emitter, State};
@@ -1203,10 +1202,7 @@ pub async fn fs_download(
         }
         (ExplorerTarget::Host, SessionEnv::Ssh) => {
             let s = handle.sftp().await?;
-            let mut rf = s.open(remote_path).await?;
-            let mut lf = tokio::fs::File::create(&local_path).await?;
-            tokio::io::copy(&mut rf, &mut lf).await?;
-            lf.flush().await?;
+            sftp::download_plain(&s, remote_path, local_path).await?;
             Ok(())
         }
         (ExplorerTarget::Docker { id, .. }, SessionEnv::Ssh) => {
@@ -1236,10 +1232,7 @@ pub async fn fs_download(
                         "baixe arquivos individuais (o caminho selecionado é uma pasta)",
                     ));
                 }
-                let mut rf = s.open(tmp_remote.clone()).await?;
-                let mut lf = tokio::fs::File::create(&local_path).await?;
-                tokio::io::copy(&mut rf, &mut lf).await?;
-                lf.flush().await?;
+                sftp::download_plain(&s, tmp_remote.clone(), local_path.clone()).await?;
                 Ok(())
             }
             .await;
@@ -2540,16 +2533,7 @@ async fn upload_file_sftp(
     local_path: &str,
     remote_path: &str,
 ) -> AppResult<()> {
-    let mut lf = tokio::fs::File::open(local_path).await?;
-    let mut rf = s
-        .open_with_flags(
-            remote_path.to_string(),
-            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
-        )
-        .await?;
-    tokio::io::copy(&mut lf, &mut rf).await?;
-    rf.flush().await?;
-    rf.shutdown().await?;
+    sftp::upload_plain(s, local_path.to_string(), remote_path.to_string()).await?;
     Ok(())
 }
 

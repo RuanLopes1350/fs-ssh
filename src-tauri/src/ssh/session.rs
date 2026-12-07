@@ -599,6 +599,7 @@ async fn open_sftp(
     let session = SftpSession::new(ch.into_stream())
         .await
         .map_err(|e| format!("handshake sftp: {e}"))?;
+    session.set_timeout(crate::ssh::sftp::REQUEST_TIMEOUT_SECS);
     Ok(Arc::new(session))
 }
 
