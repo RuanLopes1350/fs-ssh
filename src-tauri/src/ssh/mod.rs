@@ -102,6 +102,26 @@ impl SessionHandle {
             .map_err(AppError::msg)
     }
 
+    /// Roda um comando entregando `input` na entrada padrão dele (só em SSH).
+    pub async fn exec_with_input(
+        &self,
+        command: String,
+        input: Vec<u8>,
+        timeout: std::time::Duration,
+    ) -> AppResult<(u32, Vec<u8>)> {
+        let (tx, rx) = oneshot::channel();
+        self.send(SessionCmd::ExecInput {
+            command,
+            input,
+            timeout,
+            reply: tx,
+        })
+        .await?;
+        rx.await
+            .map_err(|_| AppError::msg("sessão encerrada durante o comando"))?
+            .map_err(AppError::msg)
+    }
+
     /// Roda um comando longo transmitindo a saída em chunks e encerrando caso `cancel` suba.
     pub async fn exec_stream(
         &self,

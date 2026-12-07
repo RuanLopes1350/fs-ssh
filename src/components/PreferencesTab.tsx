@@ -5,7 +5,7 @@ import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { Spinner } from "./Dialogs";
 import { api, asAppError } from "../lib/ipc";
 import { defaultShellPlaceholder, isWindows, modKey, modShiftKey } from "../lib/platform";
-import { type ShiftEnterMode, useAppStore } from "../store/useAppStore";
+import { type ShiftEnterMode, type UiTheme, useAppStore } from "../store/useAppStore";
 
 /**
  * Preferências do app — a primeira aba da tela de configurações (⌘,).
@@ -83,6 +83,34 @@ export function PreferencesTab() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="field">
+        <label id="ui-theme-label">Tema da interface</label>
+        <div className="segmented" role="radiogroup" aria-labelledby="ui-theme-label">
+          {(
+            [
+              ["system", "Sistema"],
+              ["light", "Claro"],
+              ["dark", "Escuro"],
+            ] as [UiTheme, string][]
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={(settings.uiTheme ?? "system") === k}
+              data-active={(settings.uiTheme ?? "system") === k}
+              onClick={() => setSettings({ uiTheme: k })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="muted" style={{ fontSize: 11 }}>
+          Vale para janelas, painéis e menus. O terminal continua com a paleta escolhida em
+          cada conexão.
+        </span>
+      </div>
+
       <div className="row">
         <div className="field" style={{ maxWidth: 180 }}>
           <label>

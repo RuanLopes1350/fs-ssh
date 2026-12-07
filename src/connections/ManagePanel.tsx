@@ -58,6 +58,18 @@ export type TabKey =
  * janela, porque manter dois lugares para "configurar o app" só fazia o usuário
  * procurar no errado.
  */
+const SECTIONS: [TabKey, string][] = [
+  ["prefs", "Preferências"],
+  ["keys", "Chaves SSH"],
+  ["snippets", "Snippets"],
+  ["themes", "Temas do terminal"],
+  ["hosts", "Hosts conhecidos"],
+  ["recordings", "Gravações"],
+  ["logs", "Logs"],
+  ["raw", "Log bruto"],
+  ["import", "Importar ~/.ssh/config"],
+];
+
 export function ManagePanel({
   activeSessionId,
   activeSessionTitle,
@@ -72,49 +84,35 @@ export function ManagePanel({
 }) {
   const [tab, setTab] = useState<TabKey>(initialTab);
 
+  // Esc volta para onde se estava, como no diálogo que esta página substituiu.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector(".overlay")) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
-    <Modal
-      title="Configurações"
-      wide
-      tall
-      icon={<SettingsIcon size={16} color="var(--accent)" />}
-      onClose={onClose}
-      footer={
-        <button className="btn btn--primary" onClick={onClose}>
-          Fechar
-        </button>
-      }
-    >
-      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-        {(
-          [
-            ["prefs", "Preferências"],
-            ["keys", "Chaves"],
-            ["snippets", "Snippets"],
-            ["themes", "Temas"],
-            ["hosts", "Hosts conhecidos"],
-            ["recordings", "Gravações"],
-            ["logs", "Logs"],
-            ["raw", "Log bruto"],
-            ["import", "~/.ssh/config"],
-          ] as [TabKey, string][]
-        ).map(([k, label]) => (
+    <div className="settings">
+      <nav className="settings__nav" aria-label="Seções de ajustes">
+        <h1 className="settings__title">
+          <SettingsIcon size={16} /> Ajustes
+        </h1>
+        {SECTIONS.map(([k, label]) => (
           <button
             key={k}
-            className="btn"
+            className="settings__link"
             data-active={tab === k}
-            style={
-              tab === k
-                ? { borderColor: "var(--accent)", color: "var(--accent)" }
-                : undefined
-            }
+            aria-current={tab === k ? "page" : undefined}
             onClick={() => setTab(k)}
           >
             {label}
           </button>
         ))}
-      </div>
-
+      </nav>
+      <div className="settings__body">
+        <div className="settings__inner">
       {tab === "prefs" && <PreferencesTab />}
       {tab === "keys" && (
         <KeysTab
@@ -129,7 +127,9 @@ export function ManagePanel({
       {tab === "logs" && <LogsView />}
       {tab === "raw" && <RawLogTab />}
       {tab === "import" && <ImportTab />}
-    </Modal>
+        </div>
+      </div>
+    </div>
   );
 }
 

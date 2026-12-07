@@ -110,7 +110,14 @@ export interface Settings {
   recordFormat: "text" | "cast";
   /** Sequência enviada ao pressionar Shift+Enter no terminal. */
   shiftEnterMode: ShiftEnterMode;
+  /** Tema da interface (o terminal mantém a paleta de cada conexão). */
+  uiTheme: UiTheme;
 }
+
+export type UiTheme = "system" | "light" | "dark";
+
+/** Tela em primeiro plano: o painel de servidores ou o workspace da sessão. */
+export type Screen = "home" | "work";
 
 /** Conexão sintética do terminal local — nunca vai para o banco. */
 export const LOCAL_CONNECTION: Connection = {
@@ -295,14 +302,20 @@ interface AppStore {
 
   tabs: Tab[];
   activeTabId: string | null;
+  /** Tela em primeiro plano. Sem sessão aberta, vale sempre o início. */
+  screen: Screen;
 
   search: string;
   fontSize: number;
   broadcast: boolean;
-  sidebarOpen: boolean;
-  /** Sidebar recolhida: só os ícones das conexões. */
-  sidebarRail: boolean;
-  /** Focus mode: tela cheia, sem sidebar nem barra de abas. */
+  /**
+   * Painéis que o usuário tirou do broadcast. Guardar as exceções (e não os
+   * membros) faz todo painel novo entrar no grupo sem passo extra.
+   */
+  broadcastExcluded: string[];
+  /** Último diretório visitado no explorador, por host e alvo. */
+  explorerPaths: Record<string, string>;
+  /** Focus mode: tela cheia, sem trilho nem barra de status. */
   focusMode: boolean;
   collapsedFolders: string[];
   settings: Settings;
@@ -340,6 +353,12 @@ interface AppStore {
   /** Move a aba arrastada para a posição da aba sob o cursor. */
   moveTab: (dragId: string, overId: string) => void;
   setActiveTab: (id: string | null) => void;
+  setScreen: (screen: Screen) => void;
+  /** Troca a área do painel ativo (`null` = terminal). */
+  setPanel: (kind: PanelKind) => void;
+  /** Põe ou tira um painel do grupo de broadcast. */
+  toggleBroadcastPane: (paneId: string) => void;
+  setExplorerPath: (key: string, path: string) => void;
   setActivePane: (tabId: string, paneId: string) => void;
   setSplitRatio: (tabId: string, splitId: string, ratio: number) => void;
 
@@ -355,7 +374,6 @@ interface AppStore {
   openExplorerForDocker: (container: { id: string; name: string }) => void;
   toggleBroadcast: () => void;
   /** Alterna entre sidebar completa e recolhida (só ícones). */
-  toggleSidebar: () => void;
   setFocusMode: (v: boolean) => void;
   toggleFolderCollapsed: (id: string) => void;
   setSettings: (patch: Partial<Settings>) => void;
@@ -395,12 +413,13 @@ export const useAppStore = create<AppStore>()(
 
       tabs: [],
       activeTabId: null,
+      screen: "home",
 
       search: "",
       fontSize: 13,
       broadcast: false,
-      sidebarOpen: true,
-      sidebarRail: false,
+      broadcastExcluded: [],
+      explorerPaths: {},
       focusMode: false,
       collapsedFolders: [],
       settings: {
@@ -415,6 +434,7 @@ export const useAppStore = create<AppStore>()(
         recordHistory: true,
         recordFormat: "text",
         shiftEnterMode: "auto",
+        uiTheme: "system",
       },
       history: [],
       lastSessionConnectionIds: [],
@@ -505,6 +525,7 @@ export const useAppStore = create<AppStore>()(
           return {
             tabs,
             activeTabId: tab.id,
+            screen: "work",
             lastSessionConnectionIds: snapshotSession(tabs),
           };
         }),
@@ -562,7 +583,13 @@ export const useAppStore = create<AppStore>()(
           const activeTabId = tabs.some((t) => t.id === s.activeTabId)
             ? s.activeTabId
             : (tabs[tabs.length - 1]?.id ?? null);
-          return { tabs, activeTabId, lastSessionConnectionIds: snapshotSession(tabs) };
+          return {
+            tabs,
+            activeTabId,
+            screen: tabs.length ? s.screen : "home",
+            broadcastExcluded: s.broadcastExcluded.filter((id) => id !== paneId),
+            lastSessionConnectionIds: snapshotSession(tabs),
+          };
         }),
 
       closeTab: (id) =>
@@ -570,7 +597,12 @@ export const useAppStore = create<AppStore>()(
           const tabs = s.tabs.filter((t) => t.id !== id);
           const activeTabId =
             s.activeTabId === id ? (tabs[tabs.length - 1]?.id ?? null) : s.activeTabId;
-          return { tabs, activeTabId, lastSessionConnectionIds: snapshotSession(tabs) };
+          return {
+            tabs,
+            activeTabId,
+            screen: tabs.length ? s.screen : "home",
+            lastSessionConnectionIds: snapshotSession(tabs),
+          };
         }),
 
       moveTab: (dragId, overId) =>
@@ -584,7 +616,24 @@ export const useAppStore = create<AppStore>()(
           return { tabs };
         }),
 
-      setActiveTab: (id) => set({ activeTabId: id }),
+      setActiveTab: (id) => set(id ? { activeTabId: id, screen: "work" } : { activeTabId: id }),
+      setScreen: (screen) => set({ screen }),
+      setPanel: (kind) =>
+        set((s) => ({
+          tabs: mapActivePane(s.tabs, s.activeTabId, (p) => ({ ...p, panel: kind })),
+        })),
+      toggleBroadcastPane: (paneId) =>
+        set((s) => ({
+          broadcastExcluded: s.broadcastExcluded.includes(paneId)
+            ? s.broadcastExcluded.filter((id) => id !== paneId)
+            : [...s.broadcastExcluded, paneId],
+        })),
+      setExplorerPath: (key, path) =>
+        set((s) =>
+          s.explorerPaths[key] === path
+            ? {}
+            : { explorerPaths: { ...s.explorerPaths, [key]: path } },
+        ),
       setActivePane: (tabId, paneId) =>
         set((s) => ({
           tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, activePaneId: paneId } : t)),
@@ -622,8 +671,9 @@ export const useAppStore = create<AppStore>()(
             explorerTarget: { kind: "docker", id: container.id, name: container.name },
           })),
         })),
-      toggleBroadcast: () => set((s) => ({ broadcast: !s.broadcast })),
-      toggleSidebar: () => set((s) => ({ sidebarRail: !s.sidebarRail })),
+      // Cada vez que o broadcast liga, o grupo recomeça completo: uma exclusão
+      // esquecida de ontem não pode deixar um servidor de fora em silêncio.
+      toggleBroadcast: () => set((s) => ({ broadcast: !s.broadcast, broadcastExcluded: [] })),
       setFocusMode: (focusMode) => set({ focusMode }),
       toggleFolderCollapsed: (id) =>
         set((s) => ({
@@ -673,11 +723,10 @@ export const useAppStore = create<AppStore>()(
       // linha que apareceu na tela) e pode ser desligado/limpo nas configurações.
       partialize: (s) => ({
         fontSize: s.fontSize,
-        sidebarOpen: s.sidebarOpen,
-        sidebarRail: s.sidebarRail,
         collapsedFolders: s.collapsedFolders,
         settings: s.settings,
         history: s.history,
+        explorerPaths: s.explorerPaths,
         lastSessionConnectionIds: s.lastSessionConnectionIds,
       }),
       // O merge padrão do persist é raso: o `settings` gravado por uma versão
@@ -714,4 +763,22 @@ export function filterConnections(connections: Connection[], search: string): Co
       c.notes.toLowerCase().includes(q)
     );
   });
+}
+
+/**
+ * Um painel recebe o broadcast quando está aberto, não foi tirado do grupo e
+ * não é produção com a proteção ligada.
+ */
+export function isBroadcastMember(
+  pane: Pane,
+  excluded: string[],
+  skipProd: boolean,
+): boolean {
+  return (
+    pane.status === "open" &&
+    !!pane.sessionId &&
+    !pane.readOnly &&
+    !excluded.includes(pane.id) &&
+    !(skipProd && pane.isProduction)
+  );
 }

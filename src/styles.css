@@ -1,4 +1,48 @@
+/* Tokens da interface. O escuro é o padrão; `data-theme` na raiz (posto pelo
+   App conforme a preferência ou o sistema) troca para o claro. */
 :root {
+  --bg: #0f1115;
+  --bg-raised: #161920;
+  --bg-hover: #1f2430;
+  --border: #272c38;
+  --border-strong: #363d4d;
+  --text: #e6e9ef;
+  --text-dim: #9aa3b2;
+  --text-faint: #6f7889;
+  --accent: #6ea8fe;
+  --on-accent: #05080f;
+  --danger: #f2777a;
+  --warn: #e5b454;
+  --ok: #4cc38a;
+  --shadow: #000a;
+  --radius: 7px;
+  --rail-w: 56px;
+
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f5f7;
+  --bg-raised: #ffffff;
+  --bg-hover: #e9ecf1;
+  --border: #dde1e8;
+  --border-strong: #c3c9d4;
+  --text: #1a1d23;
+  --text-dim: #566070;
+  --text-faint: #6b7585;
+  --accent: #1d4ed8;
+  --on-accent: #ffffff;
+  --danger: #b42318;
+  --warn: #855600;
+  --ok: #0f7a55;
+  --shadow: #1a1d2333;
+
+  color-scheme: light;
+}
+
+/* O terminal não acompanha o tema da interface: a paleta dele é a da conexão.
+   Tudo que flutua sobre ele (avisos, etiquetas, divisores) fica no escuro. */
+.workarea__terms {
   --bg: #0b0e14;
   --bg-raised: #11151d;
   --bg-hover: #1a1f2b;
@@ -8,13 +52,14 @@
   --text-dim: #8b95a7;
   --text-faint: #5c6678;
   --accent: #58a6ff;
+  --on-accent: #05080f;
   --danger: #f87171;
   --warn: #fbbf24;
   --ok: #4ade80;
-  --radius: 7px;
-  --sidebar-w: 268px;
 
   color-scheme: dark;
+  color: var(--text);
+  background: var(--bg);
 }
 
 * {
@@ -67,129 +112,13 @@ textarea:focus {
 /* ------------------------------------------------------------------ layout */
 
 .app {
-  display: grid;
-  grid-template-columns: var(--sidebar-w) 1fr;
-  height: 100%;
-}
-
-.sidebar {
   display: flex;
   flex-direction: column;
-  background: var(--bg-raised);
-  border-right: 1px solid var(--border);
-  min-height: 0;
-}
-
-/* Faixa arrastável: no macOS abre espaço para os semáforos; em Linux/Windows fica compacta. */
-.sidebar__drag {
-  height: 10px;
-  flex: none;
+  height: 100%;
 }
 
 .app[data-platform="mac"] .sidebar__drag {
   height: 38px;
-}
-
-.sidebar__search {
-  padding: 0 10px 8px;
-}
-
-.sidebar__section {
-  padding: 4px 10px;
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.sidebar__list {
-  overflow-y: auto;
-  flex: 1;
-  padding: 0 6px 12px;
-  min-height: 0;
-}
-
-/* Linha de conexão discreta, no espírito da paleta ⌘K: quem carrega a
-   identidade do servidor é o ícone colorido, não uma moldura por linha —
-   com 20 servidores, 20 molduras coloridas viram ruído. */
-.conn {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 6px 8px;
-  margin-bottom: 1px;
-  border-radius: var(--radius);
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-
-.conn:hover,
-.conn:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-}
-
-.conn[data-active="true"] {
-  background: var(--bg-hover);
-}
-
-.conn__edit {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  flex: none;
-  color: var(--text-faint);
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-
-.conn:hover .conn__edit,
-.conn:focus-within .conn__edit,
-.conn__edit:focus-visible {
-  opacity: 1;
-}
-
-.conn__edit:hover {
-  background: #ffffff1a;
-  color: var(--text);
-}
-
-.conn__body {
-  min-width: 0;
-  flex: 1;
-}
-
-.conn__name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 500;
-  min-width: 0;
-}
-
-/* O nome encolhe; o badge PROD não — antes ele era cortado pelo overflow do
-   contêiner quando o nome era longo. */
-.conn__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.conn__host {
-  color: var(--text-faint);
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .prod-badge {
@@ -211,104 +140,6 @@ textarea:focus {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-
-.tabbar {
-  display: flex;
-  align-items: stretch;
-  background: var(--bg-raised);
-  border-bottom: 1px solid var(--border);
-  height: 38px;
-  padding-left: 6px;
-  overflow: hidden;
-  flex: none;
-}
-
-/* A rolagem é só das abas: as ações da direita (dividir, containers, ajustes)
-   sumiam junto quando havia abas demais. A barra fica fina e no rodapé da
-   faixa, sem espremer o conteúdo das abas. */
-.tabbar__tabs {
-  display: flex;
-  align-items: stretch;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-}
-
-.tabbar__tabs::-webkit-scrollbar {
-  height: 5px;
-}
-
-.tabbar__tabs::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 3px;
-}
-
-.tabbar__tabs::-webkit-scrollbar-thumb:hover {
-  background: var(--text-faint);
-}
-
-.tabbar__tabs::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.tab {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 10px;
-  max-width: 220px;
-  flex: none;
-  border-top: 2px solid transparent;
-  color: var(--text-dim);
-  white-space: nowrap;
-}
-
-.tab[data-active="true"] {
-  background: var(--bg);
-  color: var(--text);
-}
-
-/* O ✕ não participa do arrasto: cursor de seta e área de clique própria, senão
-   a mão de "arrastar aba" cobre o alvo e fechar vira sorte. */
-.tab__close {
-  opacity: 0;
-  color: var(--text-faint);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-right: -4px;
-  border-radius: 4px;
-  flex: none;
-  cursor: default;
-}
-
-.tab__close:hover,
-.tab__close:active {
-  cursor: default;
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-/* Na aba ativa o ✕ fica sempre visível — é onde se fecha com mais frequência. */
-.tab[data-active="true"] .tab__close {
-  opacity: 0.7;
-}
-
-.tab:hover .tab__close {
-  opacity: 1;
-}
-
-.tab__status {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
 }
 
 .toolbar {
@@ -351,30 +182,7 @@ textarea:focus {
 
 .icon-btn[data-active="true"] {
   background: var(--accent);
-  color: #05080f;
-}
-
-/* Barra fina no topo do painel com a cor da conexão — o mesmo sinal da
-   sidebar, agora sempre visível enquanto se digita. */
-.session-strip {
-  height: 3px;
-  flex: none;
-  position: relative;
-}
-
-/* Etiqueta do modo somente leitura: pendurada na faixa, sem ocupar altura. */
-.session-strip__tag {
-  position: absolute;
-  top: 0;
-  right: 10px;
-  z-index: 5;
-  padding: 1px 6px;
-  border-radius: 0 0 4px 4px;
-  background: var(--warn);
-  color: #05080f;
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: var(--on-accent);
 }
 
 /* Player de gravação asciicast. */
@@ -400,14 +208,6 @@ textarea:focus {
   align-items: center;
   gap: 8px;
   font-size: 11px;
-}
-
-.session-strip[data-production="true"] {
-  background: repeating-linear-gradient(
-    90deg,
-    var(--danger) 0 12px,
-    #7f1d1d 12px 24px
-  );
 }
 
 .workarea {
@@ -507,20 +307,6 @@ textarea:focus {
   height: 100%;
 }
 
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  /* Filho de `.workarea`, que é flex: sem `flex: 1` a caixa encolhe para o
-     tamanho do texto e o "centralizado" fica colado à esquerda. */
-  flex: 1;
-  height: 100%;
-  text-align: center;
-  color: var(--text-faint);
-}
-
 .kbd {
   font-family: ui-monospace, monospace;
   font-size: 11px;
@@ -557,7 +343,7 @@ textarea:focus {
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 24px 60px #000a;
+  box-shadow: 0 24px 60px var(--shadow);
 }
 
 .modal--wide {
@@ -623,7 +409,7 @@ textarea:focus {
 .btn--primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #05080f;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
@@ -640,13 +426,13 @@ textarea:focus {
 /* "Nova conexão" fica discreto de propósito: é uma ação ocasional e não deve
    competir por atenção com a lista de servidores logo acima. */
 .btn--quiet {
-  background: #05070b;
+  background: var(--bg);
   border-color: var(--border-strong);
   color: var(--text-dim);
 }
 
 .btn--quiet:hover {
-  background: #000;
+  background: var(--bg-hover);
   border-color: var(--text-faint);
   color: var(--text);
 }
@@ -662,7 +448,7 @@ textarea:focus {
   background: var(--bg-raised);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 12px 32px #000a;
+  box-shadow: 0 12px 32px var(--shadow);
 }
 
 .ctxmenu__item {
@@ -724,15 +510,15 @@ textarea:focus {
 }
 
 .alert--danger {
-  background: #7f1d1d33;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
   border: 1px solid var(--danger);
-  color: #fecaca;
+  color: color-mix(in srgb, var(--danger) 55%, var(--text));
 }
 
 .alert--warn {
-  background: #78350f33;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
   border: 1px solid var(--warn);
-  color: #fde68a;
+  color: color-mix(in srgb, var(--warn) 55%, var(--text));
 }
 
 /* ------------------------------------------------------------------ swatch */
@@ -844,7 +630,7 @@ textarea:focus {
 
 .files__tab[data-active="true"] {
   background: var(--accent);
-  color: #05080f;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
@@ -876,7 +662,7 @@ textarea:focus {
   padding: 4px 10px;
   font-size: 11px;
   color: var(--warn);
-  background: #fbbf2414;
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
   border-bottom: 1px solid var(--border);
   flex: none;
 }
@@ -950,7 +736,7 @@ textarea:focus {
 
 .zip-limit__opt[data-active="true"] {
   border-color: var(--accent);
-  background: #58a6ff14;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .zip-limit__title {
@@ -1177,7 +963,7 @@ textarea:focus {
   padding: 4px 10px;
   font-size: 12px;
   cursor: pointer;
-  border-bottom: 1px solid #ffffff06;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 4%, transparent);
   user-select: none;
 }
 
@@ -1186,7 +972,7 @@ textarea:focus {
 }
 
 .explorer__row[data-selected="true"] {
-  background: #58a6ff1c;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
@@ -1275,7 +1061,7 @@ textarea:focus {
 }
 
 .explorer__codeline:hover {
-  background: #ffffff08;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 
 .explorer__lineno {
@@ -1390,13 +1176,13 @@ textarea:focus {
 
 /* Alvo de soltura: um diretório destacado dentro do painel. */
 .file[data-drop="true"] {
-  background: #58a6ff26;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
   box-shadow: 0 0 0 1px var(--accent) inset;
 }
 
 /* Alvo de soltura: o painel inteiro (raiz do diretório atual). */
 .pane__list[data-drop="true"] {
-  background: #58a6ff14;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   box-shadow: 0 0 0 2px var(--accent) inset;
 }
 
@@ -1514,7 +1300,7 @@ textarea:focus {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-raised);
-  box-shadow: 0 8px 24px #0008;
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .bookmarks__item {
@@ -1581,7 +1367,7 @@ textarea:focus {
   border-radius: 3px;
   font-size: 10px;
   text-align: center;
-  color: #05080f;
+  color: var(--on-accent);
 }
 
 .diff__tag--onlyLocal {
@@ -1646,7 +1432,7 @@ textarea:focus {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 24px 60px #000a;
+  box-shadow: 0 24px 60px var(--shadow);
 }
 
 .palette input {
@@ -1691,40 +1477,6 @@ textarea:focus {
 
 .modal--tall .modal__body {
   flex: 1;
-}
-
-/* Conexão da aba ativa: anel na cor do servidor + ponto indicador. A cor de
-   fundo/borda mais forte vem inline (withAlpha). */
-.conn[data-active="true"] {
-  box-shadow: 0 0 0 1px currentColor inset;
-}
-
-.conn[data-dragging="true"] {
-  opacity: 0.45;
-}
-
-/* Terminal local: mesma forma das demais linhas (cantos arredondados nos
-   quatro lados). A separação da lista de servidores fica num divisor próprio,
-   e não numa borda da linha — assim o hover não vira um retângulo cortado. */
-.sidebar__divider {
-  height: 1px;
-  margin: 5px 8px 6px;
-  background: var(--border);
-}
-
-.conn__active-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-  flex: none;
-}
-
-/* Cabeçalho de pasta como alvo de soltura de uma conexão. */
-.sidebar__folder[data-drop="true"] {
-  background: #58a6ff26;
-  box-shadow: 0 0 0 1px var(--accent) inset;
-  color: var(--text);
 }
 
 /* ------------------------------------------------------------ split panes */
@@ -1907,7 +1659,7 @@ textarea:focus {
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 12px 32px #0007;
+  box-shadow: 0 12px 32px var(--shadow);
 }
 
 .pane-picker__head {
@@ -1969,109 +1721,6 @@ textarea:focus {
   color: var(--text-faint);
 }
 
-/* Aba sendo arrastada na reordenação. */
-.tab[data-dragging="true"] {
-  opacity: 0.4;
-}
-
-.tab {
-  cursor: grab;
-}
-
-.tab:active {
-  cursor: grabbing;
-}
-
-/* Contador de painéis na aba (⊞2, ⊞3…). */
-.tab__panes {
-  font-size: 10px;
-  color: var(--text-faint);
-  flex: none;
-}
-
-/* Sidebar oculta: o app vira uma coluna só, e a tabbar abre espaço para os
-   semáforos do macOS (que ficavam sobre a sidebar). */
-.app[data-sidebar="false"] {
-  grid-template-columns: 1fr;
-}
-
-/* Os semáforos do macOS ocupam ~78px no canto superior esquerdo. Quando a
-   barra lateral não cobre esse espaço, a barra de abas recua para o botão de
-   recolher não encostar neles. */
-.app[data-platform="mac"][data-sidebar="false"] .tabbar {
-  padding-left: 78px;
-}
-
-.app[data-platform="mac"][data-rail="true"][data-sidebar="true"] .tabbar {
-  padding-left: 38px;
-}
-
-.tabbar__toggle {
-  align-self: center;
-  flex: none;
-}
-
-/* Sidebar recolhida (rail): só os ícones das conexões.
-
-   As medidas espelham a lista expandida para o ícone não pular ao recolher:
-   `.sidebar__list` tem 6px de padding e `.conn` 8px → o ícone começa a 14px da
-   borda. Com o item de 32px centrado numa faixa de 44px, o recuo é o mesmo, e
-   o ícone continua com 16px. A altura do item também acompanha a da linha
-   (fonte 13 + host 11 + paddings), mantendo o mesmo ritmo vertical. */
-.app[data-rail="true"][data-sidebar="true"] {
-  grid-template-columns: 44px 1fr;
-}
-
-.sidebar--rail {
-  align-items: center;
-}
-
-.rail__list {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
-  overflow-y: auto;
-  /* Compensa a caixa de busca da lista expandida, para a primeira conexão
-     ficar na mesma altura nos dois modos. */
-  padding: 38px 0 10px;
-  min-height: 0;
-  width: 100%;
-}
-
-.rail__item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 41px;
-  border-radius: var(--radius);
-  flex: none;
-  transition: background 0.12s ease;
-}
-
-.rail__item:hover {
-  background: var(--bg-hover);
-}
-
-/* Barra na cor da conexão marca o item ativo sem depender de fundo. */
-.rail__item[data-active="true"]::before {
-  content: "";
-  position: absolute;
-  left: -4px;
-  top: 10px;
-  bottom: 10px;
-  width: 2px;
-  border-radius: 2px;
-  background: currentColor;
-}
-
-.rail__item[data-active="true"] {
-  background: var(--bg-hover);
-}
-
 .rail__prod {
   position: absolute;
   right: 3px;
@@ -2080,29 +1729,6 @@ textarea:focus {
   height: 5px;
   border-radius: 50%;
   background: var(--danger);
-}
-
-.rail__foot {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 0;
-  border-top: 1px solid var(--border);
-  width: 100%;
-  align-items: center;
-}
-
-.sidebar__foot {
-  display: flex;
-  gap: 6px;
-  padding: 8px;
-  border-top: 1px solid var(--border);
-}
-
-/* Focus mode: fora a barra de abas (que some), só o terminal. A saída fica
-   discreta no canto para não competir com o conteúdo. */
-.app[data-focus="true"] .tabbar {
-  display: none;
 }
 
 .focus-exit {
@@ -2130,18 +1756,6 @@ textarea:focus {
 
 .main {
   position: relative;
-}
-
-/* Cabeçalho de pasta na sidebar: mesma tipografia das seções, mas clicável. */
-.sidebar__folder {
-  cursor: pointer;
-  border-radius: 5px;
-  user-select: none;
-}
-
-.sidebar__folder:hover {
-  background: var(--bg-hover);
-  color: var(--text-dim);
 }
 
 /* Spinner de atividade — borda girando, sem imagens. */
@@ -2173,7 +1787,7 @@ textarea:focus {
   background: var(--bg-raised);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  box-shadow: 0 8px 24px #000a;
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .term-search input {
@@ -2181,32 +1795,6 @@ textarea:focus {
   border: none;
   background: transparent;
   padding: 4px 6px;
-}
-
-/* Broadcast ligado: contorno âmbar na área de trabalho + selo na toolbar.
-   O sinal precisa ser visível de canto de olho antes de digitar.
-
-   Pseudo-elemento sobreposto em vez de `box-shadow: inset`: o canvas do xterm
-   preenche o painel até a borda à direita e embaixo e cobriria o sombreado
-   justamente nesses dois lados. */
-.workarea[data-broadcast="true"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 2px solid var(--warn);
-  pointer-events: none;
-  z-index: 15;
-}
-
-.broadcast-badge {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #05080f;
-  background: var(--warn);
-  border-radius: 3px;
-  padding: 2px 5px;
-  align-self: center;
 }
 
 /* Painel de containers Docker. */
@@ -2275,7 +1863,7 @@ textarea:focus {
 .docker__engine-pill[data-active="true"] {
   background: var(--accent);
   border-color: var(--accent);
-  color: #05080f;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
@@ -2579,11 +2167,6 @@ textarea:focus {
   border-radius: 4px;
 }
 
-.conn:focus-visible,
-.rail__item:focus-visible {
-  outline-offset: -2px;
-}
-
 /* Respeita "reduzir movimento" do sistema: animações viram trocas diretas. */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -2636,13 +2219,6 @@ textarea:focus {
 
 /* --------------------------------------------------------- responsividade */
 
-/* Janela estreita: a barra lateral encolhe antes de o terminal sofrer. */
-@media (max-width: 1100px) {
-  :root {
-    --sidebar-w: 216px;
-  }
-}
-
 /* Painéis laterais não podem espremer o terminal em telas pequenas. */
 @media (max-width: 1200px) {
   .sftp {
@@ -2688,10 +2264,6 @@ textarea:focus {
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
-
-  .tab {
-    max-width: 150px;
-  }
 }
 
 ::-webkit-scrollbar {
@@ -2706,4 +2278,1091 @@ textarea:focus {
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+
+/* ==========================================================================
+   Casca do aplicativo: trilho, cabeçalho do workspace, áreas e barra de status
+   ========================================================================== */
+
+.app__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.main {
+  flex: 1;
+  background: var(--bg);
+}
+
+/* No macOS os semáforos da janela ficam sobre o canto do trilho. */
+.app[data-platform="mac"] {
+  --rail-w: 80px;
+}
+
+.rail {
+  width: var(--rail-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  background: var(--bg-raised);
+  border-right: 1px solid var(--border);
+  min-height: 0;
+}
+
+.rail__drag {
+  width: 100%;
+  height: 2px;
+  flex: none;
+}
+
+.app[data-platform="mac"] .rail__drag {
+  height: 28px;
+}
+
+.rail__spacer {
+  flex: 1;
+  width: 100%;
+  min-height: 8px;
+}
+
+.rail__sep {
+  width: 24px;
+  height: 1px;
+  flex: none;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+.rail__sessions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  width: 100%;
+  /* espaço para o anel de foco e a marca da sessão ativa não serem cortados */
+  padding: 2px 0;
+}
+
+.rail__btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: var(--text-dim);
+}
+
+.rail__btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.rail__btn[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.rail__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.rail__session {
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.rail__session[data-active="true"] {
+  border-color: var(--accent);
+}
+
+.rail__session[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+.rail__status {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-raised);
+  background: var(--text-faint);
+}
+
+.rail__status[data-status="open"] {
+  background: var(--ok);
+}
+
+.rail__status[data-status="connecting"] {
+  background: var(--warn);
+}
+
+.rail__status[data-status="closed"] {
+  background: var(--danger);
+}
+
+.rail__prod {
+  right: auto;
+  left: -3px;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--bg-raised);
+  box-sizing: content-box;
+}
+
+.rail__count {
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  color: var(--text);
+  background: var(--border-strong);
+}
+
+/* ------------------------------------------------------------ workspace */
+
+.workspace {
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ws-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  flex: none;
+  background: var(--bg-raised);
+}
+
+.ws-head__icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.ws-head__id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ws-head__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-head__panes {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.ws-head__sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ws-head__addr {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-head__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.ws-head__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.ws-head__state[data-status="open"] .ws-head__dot {
+  background: var(--ok);
+}
+
+.ws-head__state[data-status="connecting"] .ws-head__dot {
+  background: var(--warn);
+}
+
+.ws-head__state[data-status="closed"] {
+  color: var(--danger);
+}
+
+.ws-head__state[data-status="closed"] .ws-head__dot {
+  background: var(--danger);
+}
+
+.ws-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.ws-head__sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--border);
+}
+
+.btn--sm {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.btn:disabled,
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn:focus-visible,
+.ws-tab:focus-visible,
+.settings__link:focus-visible,
+.bcast__chip:focus-visible,
+.srv-card:focus-visible,
+.srv-row:focus-visible,
+.srv-group__head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ws-action[data-active="true"] {
+  border-color: var(--warn);
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
+.ws-action[data-recording="true"] {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.ws-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 12px;
+  flex: none;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ws-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.ws-tab:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.ws-tab[data-active="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.ws-tab:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ws-tab__count {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.workarea__terms {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* As áreas (arquivos, containers, sistema…) ocupam o workspace inteiro — antes
+   eram painéis laterais disputando largura com o terminal. */
+.workarea > :not(.workarea__terms) {
+  flex: 1;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  border-left: none;
+}
+
+/* Janela estreita: os rótulos das ações somem, os ícones ficam. */
+@media (max-width: 1080px) {
+  .ws-action > span {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------- broadcast */
+
+.bcast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  flex: none;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--warn) 12%, var(--bg-raised));
+  border-bottom: 1px solid var(--warn);
+}
+
+.bcast__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.bcast__hint {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.bcast__chips {
+  display: flex;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bcast__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-faint);
+  background: var(--bg-raised);
+  text-decoration: line-through;
+}
+
+.bcast__chip[data-on="true"] {
+  border: 1px solid var(--warn);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.bcast__chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 1080px) {
+  .bcast__hint {
+    display: none;
+  }
+}
+
+/* Painel que recebe o broadcast: moldura âmbar. O pseudo-elemento fica acima
+   do canvas do xterm, que cobriria uma borda comum. */
+.pane-slot[data-bcast="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--warn);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.pane-bcast {
+  position: absolute;
+  right: 14px;
+  bottom: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+}
+
+.pane-bcast[data-on="true"] {
+  color: var(--on-accent);
+  background: var(--warn);
+  border-color: var(--warn);
+}
+
+.pane-bcast:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+/* ------------------------------------------------------------ barra de status */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 26px;
+  padding: 0 12px;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.statusbar__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusbar__item--warn {
+  color: var(--warn);
+}
+
+.statusbar__item--danger {
+  color: var(--danger);
+}
+
+.statusbar__link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.statusbar__spacer {
+  flex: 1;
+}
+
+.statusbar__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.statusbar__dot[data-on="true"] {
+  background: var(--ok);
+}
+
+.statusbar__step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-dim);
+}
+
+.statusbar__step:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------------ início */
+
+.home {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.home__inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 24px 28px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.home__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.home__title {
+  margin: 0 8px 0 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.home__search {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+}
+
+.home__search svg {
+  position: absolute;
+  left: 10px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.home__search input {
+  padding-left: 30px;
+  background: var(--bg-raised);
+}
+
+.home__section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.home__label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.home__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.srv-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  text-align: left;
+  min-width: 0;
+}
+
+.srv-card:hover {
+  border-color: var(--accent);
+}
+
+.srv-card__icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.srv-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.srv-card__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srv-card__sub {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srv-table {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+.srv-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 2fr) minmax(160px, 2fr) 110px 110px 110px 64px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.srv-row > * {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srv-row:hover:not(.srv-row--head) {
+  background: var(--bg-hover);
+}
+
+.srv-row[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+.srv-row--head {
+  border-top: none;
+  cursor: default;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+  background: var(--bg);
+}
+
+.srv-row__name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.srv-row__label {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.srv-row__tag {
+  font-size: 10px;
+  color: var(--text-faint);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  padding: 0 4px;
+  flex: none;
+}
+
+.srv-row__addr {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.srv-row__dim {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.srv-row__state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.srv-row__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.srv-row__state[data-open="true"] {
+  color: var(--ok);
+}
+
+.srv-row__state[data-open="true"] .srv-row__dot {
+  background: var(--ok);
+}
+
+.srv-row__actions {
+  display: flex;
+  justify-content: flex-end;
+  overflow: visible;
+}
+
+.srv-group__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: color-mix(in srgb, var(--bg) 60%, var(--bg-raised));
+  cursor: pointer;
+}
+
+.srv-group[data-drop="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.srv-group__count {
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.srv-group__empty,
+.srv-table__empty {
+  padding: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .srv-row {
+    grid-template-columns: minmax(140px, 2fr) minmax(120px, 2fr) 100px 64px;
+  }
+
+  .srv-row > :nth-child(3),
+  .srv-row > :nth-child(4) {
+    display: none;
+  }
+}
+
+/* ----------------------------------------------------------------- ajustes */
+
+.settings {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.settings__nav {
+  width: 220px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 20px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-raised);
+  overflow-y: auto;
+}
+
+.settings__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 0 10px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.settings__link {
+  padding: 7px 10px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--text-dim);
+}
+
+.settings__link:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.settings__link[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings__body {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.settings__inner {
+  max-width: 860px;
+  padding: 24px 28px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.segmented > button {
+  padding: 4px 14px;
+  border-radius: 6px;
+  color: var(--text-dim);
+}
+
+.segmented > button[data-active="true"] {
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px var(--shadow);
+}
+
+/* ---------------------------------------------------------- janela de logs */
+
+.logwin {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+
+.logwin__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  flex: none;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+
+.logwin__bar select {
+  width: auto;
+  padding: 4px 8px;
+}
+
+.logwin__id {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 34%;
+}
+
+.logwin__name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logwin__host {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logwin__filter {
+  position: relative;
+  flex: 1;
+  min-width: 120px;
+  display: flex;
+  align-items: center;
+}
+
+.logwin__filter svg {
+  position: absolute;
+  left: 8px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.logwin__filter input {
+  padding: 4px 8px 4px 26px;
+}
+
+.logwin__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.logwin__check input {
+  width: auto;
+}
+
+.logwin__scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.logwin__line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 100%;
+  padding: 0 12px;
+  white-space: pre;
+  user-select: text;
+}
+
+.logwin__scroll[data-wrap="true"] .logwin__line {
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.logwin__line:hover {
+  background: var(--bg-hover);
+}
+
+.logwin__line[data-level="error"] {
+  color: var(--danger);
+}
+
+.logwin__line[data-level="warn"] {
+  color: var(--warn);
+}
+
+.logwin__empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  color: var(--text-faint);
+}
+
+.logwin__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 12px;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+  border-top: 1px solid var(--border);
+}
+
+.logwin__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.logwin__status[data-kind="live"] .logwin__dot {
+  background: var(--ok);
+}
+
+.logwin__status[data-kind="error"] {
+  color: var(--danger);
+}
+
+.logwin__status[data-kind="error"] .logwin__dot {
+  background: var(--danger);
+}
+
+.logwin__state {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logwin__count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }

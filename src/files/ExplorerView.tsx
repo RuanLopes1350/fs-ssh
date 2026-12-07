@@ -50,6 +50,7 @@ import type {
   ZipCpuLimit,
 } from "../lib/types";
 import { ChmodDialog } from "../sftp/SftpPanel";
+import { useAppStore } from "../store/useAppStore";
 import { useTransferQueue } from "../sftp/queue";
 import { useZipQueue, type ZipJob } from "./zipQueue";
 import {
@@ -71,6 +72,14 @@ const encoder = new TextEncoder();
 
 function targetKeyOf(target: ExplorerTarget): string {
   return target.kind === "docker" ? `docker:${target.id}` : "host";
+}
+
+/**
+ * Chave da memória de pasta. Container entra pelo nome, não pelo id: o id muda
+ * a cada recriação e a pasta lembrada se perderia no primeiro deploy.
+ */
+function pathMemoryKey(connectionId: string, target: ExplorerTarget): string {
+  return target.kind === "docker" ? `${connectionId}|docker:${target.name}` : `${connectionId}|host`;
 }
 
 function safeName(name: string): string {
@@ -154,6 +163,12 @@ export function ExplorerView({
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [renaming, setRenaming] = useState<RemoteEntry | null>(null);
   const [removing, setRemoving] = useState<RemoteEntry | null>(null);
+  /** Exclusão barrada por permissão, esperando a decisão de usar `sudo`. */
+  const [elevating, setElevating] = useState<
+    | { entry: RemoteEntry; step: "offer"; detail: string }
+    | { entry: RemoteEntry; step: "password"; wrong: boolean }
+    | null
+  >(null);
   const [chmoding, setChmoding] = useState<RemoteEntry | null>(null);
   const [zipTargetDir, setZipTargetDir] = useState<{ path: string; name: string } | null>(null);
 
@@ -250,7 +265,10 @@ export function ExplorerView({
       setQuickOpen(false);
       try {
         const res = await api.fsList(sessionId, reqTarget, dirPath);
-        if (dirReqRef.current !== reqId) return;
+        if (dirReqRef.current !== reqId) return true;
+        // Guarda onde o usuário está, por host e alvo: reabrir o explorador
+        // volta para a mesma pasta em vez de recomeçar do diretório inicial.
+        useAppStore.getState().setExplorerPath(pathMemoryKey(connectionId, reqTarget), res.path);
         setRawEntries(res.entries);
         setSelectedPath(null);
         setNav((prev) => {
@@ -269,14 +287,16 @@ export function ExplorerView({
             idx: prev.idx + 1,
           };
         });
+        return true;
       } catch (e) {
-        if (dirReqRef.current !== reqId) return;
+        if (dirReqRef.current !== reqId) return false;
         setError(asAppError(e).message);
+        return false;
       } finally {
         if (dirReqRef.current === reqId) setLoading(false);
       }
     },
-    [sessionId],
+    [sessionId, connectionId],
   );
 
   // Inicializa o diretório inicial ao trocar de sessão ou de origem (Host ↔ Container).
@@ -305,6 +325,13 @@ export function ExplorerView({
       }
       if (cancelled) return;
       setHomePath(initial);
+      // A última pasta visitada neste host tem preferência; se ela sumiu ou
+      // perdeu permissão, cai no diretório inicial sem deixar o erro na tela.
+      const saved = useAppStore.getState().explorerPaths[pathMemoryKey(connectionId, target)];
+      if (saved && saved !== initial) {
+        if (await fetchDir(target, saved, "replace")) return;
+        if (cancelled) return;
+      }
       await fetchDir(target, initial, "replace");
     })();
 
@@ -322,6 +349,41 @@ export function ExplorerView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settledCount]);
+
+  /**
+   * Exclui uma entrada. Sem permissão no host, oferece repetir com `sudo`:
+   * primeiro sem senha e, se o servidor exigir, pedindo a senha.
+   */
+  const removeEntry = async (entry: RemoteEntry, elevate?: { password?: string }) => {
+    let failure: string | null = null;
+    try {
+      await api.fsRemove(sessionId, target, entry.path, entry.kind === "dir", elevate);
+      if (previewEntry?.path === entry.path) {
+        setPreviewEntry(null);
+        setPreviewOpen(false);
+        setPreviewData(null);
+      }
+      flashNotice(`${entry.name} excluído`);
+    } catch (e) {
+      const message = asAppError(e).message;
+      const canElevate = target.kind === "host" && !local;
+      if (!elevate && canElevate && /permission denied|operation not permitted/i.test(message)) {
+        setElevating({ entry, step: "offer", detail: message.split("\n").slice(0, 3).join("\n") });
+      } else if (elevate && /incorrect password|try again|no password was provided/i.test(message)) {
+        setElevating({ entry, step: "password", wrong: true });
+      } else if (elevate && !elevate.password && /password is required|terminal is required/i.test(message)) {
+        setElevating({ entry, step: "password", wrong: false });
+      } else if (elevate && /not in the sudoers|not allowed to (run|execute)/i.test(message)) {
+        failure = "Este usuário não tem permissão para usar sudo neste servidor.";
+      } else {
+        failure = message;
+      }
+    }
+    // Uma exclusão recursiva pode falhar no meio: a listagem mostra o que sobrou.
+    // Recarregar limpa o erro da tela, então a falha entra depois.
+    await fetchDir(target, currentPath, "jump", nav.idx);
+    if (failure) setError(failure);
+  };
 
   useEffect(() => {
     if (editingPath) {
@@ -1285,32 +1347,66 @@ export function ExplorerView({
         <ConfirmDialog
           title="Excluir"
           danger
-          confirmLabel="Excluir"
+          confirmLabel={removing.kind === "dir" ? "Excluir pasta e conteúdo" : "Excluir"}
           message={
-            <>
-              Excluir <b>{removing.name}</b> de {currentPath}?
-              {removing.kind === "dir" && " O diretório precisa estar vazio."}
-            </>
+            removing.kind === "dir" ? (
+              <>
+                Excluir a pasta <b>{removing.name}</b> de {currentPath}{" "}
+                <b>com tudo o que há dentro dela</b>? Não há lixeira: a exclusão não pode
+                ser desfeita.
+              </>
+            ) : (
+              <>
+                Excluir <b>{removing.name}</b> de {currentPath}?
+              </>
+            )
           }
           onConfirm={() => {
             const entry = removing;
             setRemoving(null);
-            void (async () => {
-              try {
-                await api.fsRemove(sessionId, target, entry.path, entry.kind === "dir");
-                if (previewEntry?.path === entry.path) {
-                  setPreviewEntry(null);
-                  setPreviewOpen(false);
-                  setPreviewData(null);
-                }
-                await fetchDir(target, currentPath, "jump", nav.idx);
-                flashNotice(`${entry.name} excluído`);
-              } catch (e) {
-                setError(asAppError(e).message);
-              }
-            })();
+            void removeEntry(entry);
           }}
           onCancel={() => setRemoving(null)}
+        />
+      )}
+
+      {elevating?.step === "offer" && (
+        <ConfirmDialog
+          title="Sem permissão para excluir"
+          danger
+          confirmLabel="Excluir como administrador"
+          message={
+            <>
+              O usuário desta sessão não pode excluir <b>{elevating.entry.name}</b>
+              {elevating.entry.kind === "dir" && " (ou parte do conteúdo)"}:
+              <div className="history__preview" style={{ margin: "8px 0" }}>
+                {elevating.detail}
+              </div>
+              Repetir com <code>sudo</code>? Isso apaga{" "}
+              <code>{elevating.entry.path}</code> com privilégio de administrador.
+            </>
+          }
+          onConfirm={() => {
+            const entry = elevating.entry;
+            setElevating(null);
+            void removeEntry(entry, {});
+          }}
+          onCancel={() => setElevating(null)}
+        />
+      )}
+
+      {elevating?.step === "password" && (
+        <InputDialog
+          title={elevating.wrong ? "Senha incorreta — tente de novo" : "Senha do sudo"}
+          label={`Senha do seu usuário neste servidor, para excluir ${elevating.entry.name}`}
+          password
+          confirmLabel="Excluir"
+          onSubmit={(password) => {
+            const entry = elevating.entry;
+            setElevating(null);
+            void removeEntry(entry, { password });
+          }}
+          onCancel={() => setElevating(null)}
         />
       )}
 

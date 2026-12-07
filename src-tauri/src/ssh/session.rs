@@ -32,6 +32,15 @@ pub enum SessionCmd {
         command: String,
         reply: oneshot::Sender<Result<(u32, Vec<u8>), String>>,
     },
+    /// Como `Exec`, mas entrega `input` na entrada padrão do comando e fecha.
+    /// É por onde a senha do `sudo -S` viaja: na linha de comando ela ficaria
+    /// visível para qualquer usuário do servidor enquanto o comando roda.
+    ExecInput {
+        command: String,
+        input: Vec<u8>,
+        timeout: Duration,
+        reply: oneshot::Sender<Result<(u32, Vec<u8>), String>>,
+    },
     /// Executa um comando longo transmitindo saída em chunks e encerrando ao cancelar.
     ExecStream {
         command: String,
@@ -366,6 +375,29 @@ pub async fn run_session(
                         }
                     }
                 }
+                Some(SessionCmd::ExecInput { command, input, timeout, reply }) => {
+                    match handle.channel_open_session().await {
+                        Ok(ch) => {
+                            tauri::async_runtime::spawn(async move {
+                                let result = tokio::time::timeout(
+                                    timeout,
+                                    exec_collect(ch, command, Some(input)),
+                                )
+                                .await;
+                                let _ = reply.send(match result {
+                                    Ok(r) => r,
+                                    Err(_) => Err(format!(
+                                        "comando não terminou em {}s",
+                                        timeout.as_secs()
+                                    )),
+                                });
+                            });
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(format!("abrir canal: {e}")));
+                        }
+                    }
+                }
                 Some(SessionCmd::ExecStream {
                     command,
                     cancel,
@@ -457,7 +489,7 @@ async fn run_exec(
     command: String,
     reply: oneshot::Sender<Result<(u32, Vec<u8>), String>>,
 ) {
-    let result = tokio::time::timeout(EXEC_TIMEOUT, exec_collect(channel, command)).await;
+    let result = tokio::time::timeout(EXEC_TIMEOUT, exec_collect(channel, command, None)).await;
     let _ = reply.send(match result {
         Ok(r) => r,
         Err(_) => Err(format!("comando não terminou em {}s", EXEC_TIMEOUT.as_secs())),
@@ -467,11 +499,19 @@ async fn run_exec(
 async fn exec_collect(
     mut channel: SshChannel<Msg>,
     command: String,
+    input: Option<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>), String> {
     channel
         .exec(true, command)
         .await
         .map_err(|e| format!("exec: {e}"))?;
+    if let Some(input) = input {
+        channel
+            .data(&input[..])
+            .await
+            .map_err(|e| format!("entrada do comando: {e}"))?;
+        channel.eof().await.map_err(|e| format!("eof: {e}"))?;
+    }
 
     let mut out = Vec::new();
     let mut status = 0u32;

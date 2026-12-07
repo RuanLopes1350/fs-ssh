@@ -18,7 +18,8 @@ import {
 
 import { ConfirmDialog, Spinner } from "../components/Dialogs";
 import { api, asAppError } from "../lib/ipc";
-import { useAppStore } from "../store/useAppStore";
+import { findPaneBySession, useAppStore } from "../store/useAppStore";
+import { openLogWindow } from "./logWindows";
 import type {
   ContainerEngineKind,
   ContainerRuntime,
@@ -101,9 +102,9 @@ function podDotColor(pod: KubePod): string {
  * kubectl), detectados de forma leve pelo canal exec da própria sessão — nada
  * instalado no servidor.
  *
- * Cada runtime roda isolado para não interferir no outro; shell e logs digitam
- * o comando no terminal com o binário exato do runtime selecionado para o
- * usuário ver o que rodou e poder interromper com ⌃C.
+ * Cada runtime roda isolado para não interferir no outro. O shell digita o
+ * comando no terminal com o binário exato do runtime selecionado, para o
+ * usuário ver o que rodou; os logs abrem em janelas próprias, quantas quiser.
  */
 export function DockerPanel({
   sessionId,
@@ -312,7 +313,22 @@ export function DockerPanel({
     else setConfirming({ action, container: c });
   };
 
+  /** Abre uma janela de logs; quantas o usuário quiser, uma por clique. */
+  const openLogs = (container: string, namespace?: string) => {
+    const host = findPaneBySession(useAppStore.getState().tabs, sessionId)?.pane.title ?? "";
+    openLogWindow({
+      sessionId,
+      container,
+      namespace,
+      engine: selectedKind ?? undefined,
+      host,
+    }).catch((e) => setError(asAppError(e).message));
+  };
+
   const typeInTerminal = (command: string) => {
+    // As áreas ocupam a tela toda: sem voltar para o terminal, o comando
+    // rodaria fora da vista do usuário.
+    useAppStore.getState().setPanel(null);
     void api
       .sshWrite(sessionId, Array.from(encoder.encode(`${command}\n`)))
       .catch(() => {});
@@ -541,8 +557,8 @@ export function DockerPanel({
                     )}
                     <button
                       className="icon-btn"
-                      title={`Logs (${ociCli} logs --tail 100 -f ${c.name})`}
-                      onClick={() => typeInTerminal(`${ociCli} logs --tail 100 -f ${c.name}`)}
+                      title={`Logs de ${c.name} em uma janela separada`}
+                      onClick={() => openLogs(c.name)}
                     >
                       <FileText size={14} />
                     </button>
@@ -618,12 +634,8 @@ export function DockerPanel({
                           )}
                           <button
                             className="icon-btn"
-                            title={`Logs (${kubeCli} logs --tail 100 -f -n ${pod.namespace} ${pod.name})`}
-                            onClick={() =>
-                              typeInTerminal(
-                                `${kubeCli} logs --tail 100 -f -n ${pod.namespace} ${pod.name}`,
-                              )
-                            }
+                            title={`Logs de ${pod.namespace}/${pod.name} em uma janela separada`}
+                            onClick={() => openLogs(pod.name, pod.namespace)}
                           >
                             <FileText size={14} />
                           </button>

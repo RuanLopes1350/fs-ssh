@@ -630,6 +630,121 @@ fn oci_engine_cmd(is_win_local: bool, engine: Option<&str>, args: &str) -> AppRe
     }
 }
 
+/// Acompanha os logs de um container (ou de um Pod, quando `namespace` vem
+/// preenchido) transmitindo a saída pelo canal até o processo acabar ou
+/// `container_logs_stop` ser chamado com o mesmo `stream_id`.
+///
+/// Cada chamada usa um canal exec próprio: dá para acompanhar vários containers
+/// ao mesmo tempo, em janelas separadas, sem tocar no terminal do usuário.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn container_logs(
+    state: State<'_, AppState>,
+    session_id: String,
+    stream_id: String,
+    container: String,
+    namespace: Option<String>,
+    engine: Option<String>,
+    tail: u32,
+    timestamps: bool,
+    on_output: IpcChannel<InvokeResponseBody>,
+) -> AppResult<u32> {
+    validate_kube_name(&container, "identificador de container")?;
+    let tail = tail.min(50_000);
+    let handle = state.sessions.get(&session_id).await?;
+    let is_win = is_win_local_session(&handle.info.connection_id);
+    let is_local = crate::local::is_local_connection_id(&handle.info.connection_id);
+
+    let command = match namespace.as_deref() {
+        Some(ns) => {
+            validate_kube_name(ns, "namespace")?;
+            let ts = if timestamps { " --timestamps" } else { "" };
+            let args = format!(
+                "logs --tail {tail} -f{ts} --all-containers --prefix -n {ns} {container}"
+            );
+            kube_cmd_script(
+                is_win,
+                engine.as_deref(),
+                &follow_script(&format!("run_k8s {args}"), is_local),
+                &format!("kubectl {args} 2>&1"),
+            )?
+        }
+        None => {
+            let ts = if timestamps { " -t" } else { "" };
+            let args = format!("logs --tail {tail} -f{ts} {container}");
+            if is_win {
+                oci_engine_cmd(true, engine.as_deref(), &format!("{args} 2>&1"))?
+            } else {
+                let bin = match engine.as_deref() {
+                    Some("docker") => "docker",
+                    Some("podman") => "podman",
+                    None => "$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)",
+                    Some(_) => return Err(AppError::msg("engine de container inválida")),
+                };
+                format!(
+                    "{UNIX_CONTAINER_PATH_PREFIX}\n{}",
+                    follow_script(&format!("{bin} {args}"), is_local)
+                )
+            }
+        }
+    };
+
+    let cancel = state.transfers.register(&stream_id);
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+    let pump = tokio::spawn(async move {
+        while let Some(chunk) = rx.recv().await {
+            if on_output.send(InvokeResponseBody::Raw(chunk)).is_err() {
+                // A janela fechou sem avisar: não há mais quem leia.
+                break;
+            }
+        }
+    });
+
+    let result = handle.exec_stream(command, cancel.clone(), tx).await;
+    let _ = pump.await;
+    state.transfers.finish(&stream_id);
+
+    match result {
+        Ok(code) => Ok(code),
+        // Parar a pedido do usuário não é erro.
+        Err(_) if cancel.load(std::sync::atomic::Ordering::Relaxed) => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// Encerra um acompanhamento de logs aberto por `container_logs`.
+#[tauri::command]
+pub async fn container_logs_stop(
+    state: State<'_, AppState>,
+    stream_id: String,
+) -> AppResult<bool> {
+    Ok(state.transfers.cancel(&stream_id))
+}
+
+/// Envolve um comando `logs -f` para que ele morra junto com o canal.
+///
+/// Sem PTY, fechar o canal SSH não sinaliza o processo remoto: um `logs -f` de
+/// container quieto ficaria órfão no servidor a cada janela fechada. O vigia
+/// lê a entrada padrão (que o sshd fecha junto com o canal) e mata o comando.
+/// No terminal local não há essa entrada — ali o processo é morto direto.
+fn follow_script(command: &str, is_local: bool) -> String {
+    if is_local {
+        return format!("{command} 2>&1");
+    }
+    // A entrada padrão é guardada no descritor 3 antes de qualquer `&`: sem
+    // controle de jobs o shell troca a entrada de tudo que vai para segundo
+    // plano por /dev/null, e no dash isso vale mesmo com `<&0` explícito — o
+    // vigia via "fim de arquivo" na hora e matava o comando antes da 1ª linha.
+    format!(
+        "exec 3<&0\n\
+         {command} 2>&1 &\n\
+         p=$!\n\
+         ( cat <&3 >/dev/null 2>&1; pkill -P $p 2>/dev/null; kill $p 2>/dev/null ) >/dev/null 2>&1 &\n\
+         exec 3<&-\n\
+         wait $p"
+    )
+}
+
 /// Lista os containers do host via `docker ps` ou `podman ps` conforme a engine.
 #[tauri::command]
 pub async fn docker_ps(

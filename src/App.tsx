@@ -14,14 +14,10 @@ import {
   LockOpen,
   Maximize2,
   Minimize2,
-  Minus,
   Network,
-  PanelLeft,
   Plug,
-  Plus,
   Radio,
   RotateCw,
-  Settings as SettingsIcon,
   SquareSplitHorizontal,
   Terminal as TerminalIcon,
   TerminalSquare,
@@ -53,7 +49,9 @@ import { TooltipProvider } from "./components/ui/tooltip";
 import { FilesPanel } from "./files/FilesPanel";
 import { useTransferQueue } from "./sftp/queue";
 import { useZipQueue } from "./files/zipQueue";
-import { Sidebar } from "./sidebar/Sidebar";
+import { HomeView } from "./home/HomeView";
+import { useUiTheme } from "./lib/theme";
+import { BroadcastBar, Rail, StatusBar } from "./shell/Shell";
 import { SystemPanel } from "./system/SystemPanel";
 import { TunnelsPanel } from "./tunnels/TunnelsPanel";
 import {
@@ -70,10 +68,12 @@ import {
   activePaneOf,
   findPane,
   findPaneBySession,
+  isBroadcastMember,
   resolveConnection,
   useAppStore,
   type Pane,
   type PaneLayout,
+  type PanelKind,
   type SplitDir,
   type Tab,
 } from "./store/useAppStore";
@@ -100,8 +100,10 @@ export default function App() {
   const activeTabId = useAppStore((s) => s.activeTabId);
   const broadcast = useAppStore((s) => s.broadcast);
   const fontSize = useAppStore((s) => s.fontSize);
-  const sidebarOpen = useAppStore((s) => s.sidebarOpen);
-  const sidebarRail = useAppStore((s) => s.sidebarRail);
+  const wslDistros = useAppStore((s) => s.wslDistros);
+  const screen = useAppStore((s) => s.screen);
+  const broadcastExcluded = useAppStore((s) => s.broadcastExcluded);
+  const broadcastSkipProd = useAppStore((s) => s.settings.broadcastSkipProd);
   const focusMode = useAppStore((s) => s.focusMode);
   const dimPanes = useAppStore((s) => s.settings.dimInactivePanes);
   const shiftEnterMode = useAppStore((s) => s.settings.shiftEnterMode ?? "auto");
@@ -114,8 +116,6 @@ export default function App() {
   /** Quando ligado, a paleta abre listando só snippets (botão da toolbar). */
   const [paletteSnippets, setPaletteSnippets] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  /** Aba sendo arrastada na barra (reordenamento). */
-  const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [hostKey, setHostKey] = useState<HostKeyPrompt | null>(null);
   const [authPrompt, setAuthPrompt] = useState<AuthPrompt | null>(null);
@@ -126,7 +126,6 @@ export default function App() {
   const pending = useRef<Pending | null>(null);
   const placement = useRef<Placement | null>(null);
   const reconnectTimers = useRef(new Map<string, number>());
-  const activeTabRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void (async () => {
@@ -141,6 +140,8 @@ export default function App() {
       if (found.length) setRestoreOffer(found);
     })();
   }, [loadAll]);
+
+  useUiTheme();
 
   /**
    * Focus mode: tela cheia do sistema + esconde sidebar e barra de abas.
@@ -374,6 +375,11 @@ export default function App() {
   const requestConnect = (connection: Connection, where?: Placement) => {
     pending.current = null;
     placement.current = where ?? null;
+    // Pedir uma conexão leva ao workspace, venha o pedido da tela inicial, dos
+    // ajustes ou da paleta. A reconexão automática não passa por aqui — ela
+    // não pode tirar o usuário de onde está.
+    setManaging(null);
+    if (where && useAppStore.getState().tabs.length) useAppStore.getState().setScreen("work");
     if (connection.isProduction) {
       setProdConfirm(connection);
       return;
@@ -633,14 +639,13 @@ export default function App() {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
       } else if (e.key === "l") {
-        // Foca a busca da barra lateral (abrindo-a se preciso) — dali as setas
+        // Vai para o painel de servidores com a busca em foco — dali as setas
         // já navegam pela lista de conexões.
         e.preventDefault();
-        if (!store.sidebarOpen || store.sidebarRail) {
-          useAppStore.setState({ sidebarOpen: true, sidebarRail: false });
-        }
+        setManaging(null);
+        store.setScreen("home");
         window.setTimeout(() => {
-          document.querySelector<HTMLInputElement>("#sidebar-search")?.focus();
+          document.querySelector<HTMLInputElement>("#home-search")?.focus();
         }, 30);
       } else if (e.key === "r" && !e.shiftKey) {
         const pane = activePaneOf(
@@ -696,16 +701,10 @@ export default function App() {
           setSearchOpen((v) => !v);
         }
       } else if (e.key === "b" || e.key === "B") {
+        // ⌘B alterna entre o painel de servidores e a sessão em que se estava.
         e.preventDefault();
-        if (e.shiftKey) {
-          // ⌘⇧B esconde de vez, para quem quer a tela toda.
-          useAppStore.setState({ sidebarOpen: !store.sidebarOpen });
-        } else if (!store.sidebarOpen) {
-          useAppStore.setState({ sidebarOpen: true });
-        } else {
-          // ⌘B recolhe para a faixa de ícones — as conexões continuam à mão.
-          store.toggleSidebar();
-        }
+        setManaging(null);
+        store.setScreen(store.screen === "home" && store.tabs.length ? "work" : "home");
       } else if ((e.key === "f" || e.key === "F") && e.shiftKey) {
         e.preventDefault();
         void setFocus(!useAppStore.getState().focusMode);
@@ -728,12 +727,6 @@ export default function App() {
   // A busca é do painel ativo; trocar de aba/painel fecha a barra para não
   // buscar "no terminal errado" sem perceber.
   useEffect(() => setSearchOpen(false), [activeTabId, activeTab?.activePaneId]);
-
-  // Com muitas abas a ativa pode estar fora da área visível — trocar por ⌘1-9
-  // ou ⌘⇧[] traria o terminal sem mostrar de qual aba é.
-  useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }, [activeTabId]);
 
   // Todo comando digitado em qualquer terminal vai para o histórico (o próprio
   // store respeita a preferência de não registrar).
@@ -762,18 +755,19 @@ export default function App() {
       setInputRouter(null);
       return;
     }
-    setInputRouter((_origin, bytes) => {
-      const { tabs: current, settings } = useAppStore.getState();
+    setInputRouter((origin, bytes) => {
+      const { tabs: current, settings, broadcastExcluded: excluded } = useAppStore.getState();
       const ids = current
         .flatMap((t) => t.panes)
-        .filter(
-          (p) =>
-            p.status === "open" &&
-            p.sessionId &&
-            !(settings.broadcastSkipProd && p.isProduction),
-        )
+        .filter((p) => isBroadcastMember(p, excluded, settings.broadcastSkipProd))
         .map((p) => p.sessionId as string);
-      if (ids.length) void api.sshBroadcast(ids, bytes).catch(() => {});
+      // Digitar num painel fora do grupo é digitar só nele: tirar uma sessão do
+      // broadcast não pode deixá-la muda nem fazê-la comandar as outras.
+      if (!ids.includes(origin)) {
+        void api.sshWrite(origin, bytes).catch(() => {});
+        return;
+      }
+      void api.sshBroadcast(ids, bytes).catch(() => {});
     });
     return () => setInputRouter(null);
   }, [broadcast]);
@@ -784,6 +778,8 @@ export default function App() {
     if (!pane) return null;
     const multi = tab.panes.length > 1;
     const focused = tab.activePaneId === pane.id;
+    const inGroup = isBroadcastMember(pane, broadcastExcluded, broadcastSkipProd);
+    const canJoin = !pane.readOnly && !(broadcastSkipProd && pane.isProduction);
 
     if (pane.status === "empty") {
       return (
@@ -819,11 +815,34 @@ export default function App() {
             "--pane-accent": pane.isProduction ? "var(--danger)" : pane.color,
           } as React.CSSProperties
         }
+        data-bcast={broadcast && inGroup}
         onMouseDownCapture={() => {
           if (!focused) useAppStore.getState().setActivePane(tab.id, pane.id);
         }}
       >
         <TerminalView paneId={pane.id} visible={visible} />
+
+        {/* Como no Termius: com o broadcast ligado, cada painel mostra se está
+            no grupo e deixa entrar ou sair dali mesmo, sem ir até a barra. */}
+        {broadcast && pane.status === "open" && (
+          <button
+            className="pane-bcast"
+            data-on={inGroup}
+            aria-pressed={inGroup}
+            disabled={!canJoin}
+            title={
+              !canJoin
+                ? "Fora do broadcast (produção protegida ou somente leitura)"
+                : inGroup
+                  ? "Recebendo broadcast — clique para tirar este painel do grupo"
+                  : "Fora do broadcast — clique para incluir este painel"
+            }
+            onClick={() => useAppStore.getState().toggleBroadcastPane(pane.id)}
+          >
+            <Radio size={12} />
+            {inGroup ? "no grupo" : "fora"}
+          </button>
+        )}
 
         {/* `key` inclui o id do painel focado para a etiqueta reanimar a cada
             troca de foco — sem isso ela apareceria só na primeira vez. */}
@@ -922,24 +941,20 @@ export default function App() {
     );
   };
 
-  /** Resumo visual da aba a partir dos seus painéis. */
-  const tabSummary = (t: Tab) => {
-    const first = t.panes[0];
-    const status = t.panes.some((p) => p.status === "open")
-      ? "open"
-      : t.panes.some((p) => p.status === "connecting")
-        ? "connecting"
-        : "closed";
-    return {
-      title: first?.title ?? "",
-      extra: t.panes.length > 1 ? t.panes.length : 0,
-      color: first?.color ?? "var(--accent)",
-      icon: first?.icon ?? "server",
-      isProduction: t.panes.some((p) => p.isProduction),
-      status,
-      detail: activePaneOf(t)?.detail ?? null,
-    };
-  };
+  /** Tela em cena: ajustes têm precedência; sem sessão, só existe o início. */
+  const shellScreen: "home" | "work" | "settings" =
+    managing !== null ? "settings" : screen === "home" || tabs.length === 0 ? "home" : "work";
+
+  const paneConnection = activePane
+    ? resolveConnection(connections, wslDistros, activePane.connectionId)
+    : undefined;
+  const paneAddress = !paneConnection
+    ? ""
+    : isLocalPane
+      ? paneConnection.host
+      : `${paneConnection.username}@${paneConnection.host}${
+          paneConnection.port !== 22 ? `:${paneConnection.port}` : ""
+        }`;
 
   return (
     // O provider precisa envolver a árvore inteira: o Radix Tooltip lança se
@@ -948,399 +963,309 @@ export default function App() {
     <div
       className="app"
       data-platform={PLATFORM}
-      data-sidebar={sidebarOpen && !focusMode}
-      data-rail={sidebarRail}
       data-focus={focusMode}
       data-dim-panes={dimPanes}
     >
-      {sidebarOpen && !focusMode && (
-        <Sidebar
-          onConnect={requestConnect}
-          onConnectSplit={activeTab ? connectInSplit : undefined}
-          onEdit={setEditing}
-          onDuplicate={(c) => void duplicate(c)}
-          onDelete={setDeleting}
-          onNew={() => setEditing({ ...EMPTY_CONNECTION })}
-          onManage={() => setManaging("keys")}
+      <div className="app__body">
+        {!focusMode && (
+          <Rail
+            screen={shellScreen}
+            onHome={() => {
+              setManaging(null);
+              useAppStore.getState().setScreen("home");
+            }}
+            onSettings={() => setManaging((v) => (v ? null : "prefs"))}
+            onNewSession={() => setPaletteOpen(true)}
+            onCloseTab={(id) => void closeTab(id)}
+            onSelectTab={(id) => {
+              setManaging(null);
+              useAppStore.getState().setActiveTab(id);
+            }}
+          />
+        )}
+
+        <main className="main">
+          {focusMode && (
+            <button
+              className="focus-exit"
+              title={`Sair do focus mode (${modShiftKey("F")} ou Esc)`}
+              onClick={() => void setFocus(false)}
+            >
+              <Minimize2 size={13} /> sair do foco
+            </button>
+          )}
+
+          {shellScreen === "settings" && managing !== null && (
+            <ManagePanel
+              activeSessionId={activePane?.status === "open" ? activePane.sessionId : null}
+              activeSessionTitle={activePane?.title ?? null}
+              initialTab={managing}
+              onClose={() => setManaging(null)}
+            />
+          )}
+
+          {shellScreen === "home" && (
+            <HomeView
+              onConnect={requestConnect}
+              onConnectSplit={activeTab ? connectInSplit : undefined}
+              onEdit={setEditing}
+              onDuplicate={(c) => void duplicate(c)}
+              onDelete={setDeleting}
+              onNew={() => setEditing({ ...EMPTY_CONNECTION })}
+              onImport={() => setManaging("import")}
+            />
+          )}
+
+          {/* O workspace fica montado mesmo fora de cena: os terminais vivem
+              aqui, e desmontar perderia o anexo do xterm ao voltar. */}
+          <div
+            className="workspace"
+            style={{ display: shellScreen === "work" ? "flex" : "none" }}
+          >
+            {activePane && (
+              <header className="ws-head" data-tauri-drag-region>
+                <span className="ws-head__icon" style={{ color: activePane.color }}>
+                  <ConnIcon name={activePane.icon} size={20} color={activePane.color} />
+                </span>
+                <div className="ws-head__id">
+                  <span className="ws-head__title">
+                    {activePane.title}
+                    {activePane.isProduction && <span className="prod-badge">PROD</span>}
+                    {activeTab && activeTab.panes.length > 1 && (
+                      <span className="ws-head__panes">
+                        painel {activeTab.panes.findIndex((p) => p.id === activePane.id) + 1} de{" "}
+                        {activeTab.panes.length}
+                      </span>
+                    )}
+                  </span>
+                  <span className="ws-head__sub">
+                    <span className="ws-head__addr">{paneAddress}</span>
+                    <span className="ws-head__state" data-status={activePane.status}>
+                      <span className="ws-head__dot" />
+                      {activePane.status === "open"
+                        ? "conectado"
+                        : activePane.status === "connecting"
+                          ? "conectando…"
+                          : activePane.status === "empty"
+                            ? "escolha um servidor"
+                            : "desconectado"}
+                    </span>
+                  </span>
+                </div>
+
+                <div className="ws-head__actions">
+                  <button
+                    className="btn btn--sm ws-action"
+                    title={`Dividir painel (${modKey("D")} lado a lado, ${modShiftKey("D")} empilhado)`}
+                    onClick={() => {
+                      useAppStore.getState().setPanel(null);
+                      splitActive("row");
+                    }}
+                  >
+                    <SquareSplitHorizontal size={14} />
+                    <span>Dividir</span>
+                  </button>
+                  <button
+                    className="btn btn--sm ws-action"
+                    data-active={broadcast}
+                    aria-pressed={broadcast}
+                    title="Replicar o que eu digitar em várias sessões ao mesmo tempo"
+                    onClick={toggleBroadcast}
+                  >
+                    <Radio size={14} />
+                    <span>Broadcast</span>
+                  </button>
+                  <button
+                    className="btn btn--sm ws-action"
+                    data-recording={!!activePane.recording}
+                    aria-pressed={!!activePane.recording}
+                    disabled={!activePane.sessionId}
+                    title={
+                      activePane.recording
+                        ? `Gravando em ${activePane.recording} — clique para parar`
+                        : `Gravar a saída desta sessão em arquivo (${modShiftKey("R")})`
+                    }
+                    onClick={toggleRecording}
+                  >
+                    <Circle size={13} fill={activePane.recording ? "currentColor" : "none"} />
+                    <span>{activePane.recording ? "Gravando" : "Gravar"}</span>
+                  </button>
+                  <button
+                    className="btn btn--sm ws-action"
+                    data-active={!!activePane.readOnly}
+                    aria-pressed={!!activePane.readOnly}
+                    disabled={!activePane.sessionId}
+                    title={
+                      activePane.readOnly
+                        ? "Somente leitura: nada do que você digitar é enviado — clique para destravar"
+                        : "Travar a sessão em somente leitura (nem teclado nem broadcast escrevem)"
+                    }
+                    onClick={toggleReadOnly}
+                  >
+                    {activePane.readOnly ? <Lock size={14} /> : <LockOpen size={14} />}
+                    <span>Somente leitura</span>
+                  </button>
+
+                  <span className="ws-head__sep" />
+
+                  <button
+                    className="icon-btn"
+                    aria-label="Snippets"
+                    disabled={!activePane.sessionId}
+                    title={`Snippets — comandos salvos, digitados na sessão ativa (${modKey("K")})`}
+                    onClick={() => {
+                      setPaletteSnippets(true);
+                      setPaletteOpen(true);
+                    }}
+                  >
+                    <TerminalSquare size={15} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    aria-label="Exportar a sessão em HTML"
+                    disabled={!activePane.sessionId}
+                    title="Exportar o que está na tela (scrollback) em HTML, com cores"
+                    onClick={exportScrollback}
+                  >
+                    <FileDown size={15} />
+                  </button>
+                  <CopyPubkeyButton
+                    key={activePane.sessionId ?? "none"}
+                    sessionId={activePane.sessionId}
+                    local={isLocalPane}
+                  />
+                  <button
+                    className="icon-btn"
+                    aria-label="Focus mode"
+                    title={`Focus mode — tela cheia só com o terminal (${modShiftKey("F")})`}
+                    onClick={() => void setFocus(true)}
+                  >
+                    <Maximize2 size={15} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    aria-label="Fechar sessão"
+                    title={`Fechar este painel (${modKey("W")})`}
+                    onClick={() => void closePane(activePane.id)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              </header>
+            )}
+
+            {activePane && (
+              <div className="ws-tabs" role="tablist" aria-label="Áreas do servidor">
+                {VIEWS.map((v) => {
+                  const disabled =
+                    v.kind !== null &&
+                    (!activePane.sessionId || (v.kind === "tunnels" && isLocalPane));
+                  return (
+                    <button
+                      key={v.kind ?? "terminal"}
+                      className="ws-tab"
+                      role="tab"
+                      aria-selected={openPanel === v.kind}
+                      data-active={openPanel === v.kind}
+                      disabled={disabled}
+                      title={
+                        v.kind === "tunnels" && isLocalPane
+                          ? "Túneis exigem sessão SSH"
+                          : v.hint
+                      }
+                      onClick={() => useAppStore.getState().setPanel(v.kind)}
+                    >
+                      <v.icon size={14} />
+                      {v.label}
+                      {v.kind === "sftp" && <FilesActivity sessionId={activePane.sessionId} />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {broadcast && <BroadcastBar onStop={toggleBroadcast} />}
+
+            <div className="workarea" data-view={openPanel ?? "terminal"}>
+              <div className="workarea__terms" style={{ display: openPanel ? "none" : "flex" }}>
+                {tabs.map((t) => {
+                  const shown = t.id === activeTabId && shellScreen === "work" && !openPanel;
+                  return (
+                    <div
+                      key={t.id}
+                      className="term-slot"
+                      style={{ display: t.id === activeTabId ? "flex" : "none" }}
+                    >
+                      {renderLayout(t, t.layout, shown)}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {openPanel === "sftp" && activePane?.sessionId && (
+                <FilesPanel
+                  key={activePane.sessionId}
+                  sessionId={activePane.sessionId}
+                  connectionId={activePane.connectionId}
+                  local={isLocalPane}
+                />
+              )}
+              {openPanel === "docker" && activePane?.sessionId && (
+                <DockerPanel
+                  key={activePane.sessionId}
+                  sessionId={activePane.sessionId}
+                  local={isLocalPane}
+                />
+              )}
+              {openPanel === "net" && activePane?.sessionId && (
+                <NetworkPanel
+                  key={activePane.sessionId}
+                  sessionId={activePane.sessionId}
+                  local={isLocalPane}
+                />
+              )}
+              {openPanel === "sys" && activePane?.sessionId && (
+                <SystemPanel
+                  key={activePane.sessionId}
+                  sessionId={activePane.sessionId}
+                  connectionId={activePane.connectionId}
+                  local={isLocalPane}
+                />
+              )}
+              {openPanel === "history" && activePane?.sessionId && (
+                <HistoryPanel
+                  sessionId={activePane.sessionId}
+                  connectionId={activePane.connectionId}
+                  connectionName={activePane.title}
+                  isProduction={activePane.isProduction}
+                />
+              )}
+              {openPanel === "tunnels" && remoteSessionId && activePane && (
+                <TunnelsPanel
+                  key={remoteSessionId}
+                  sessionId={remoteSessionId}
+                  connectionId={activePane.connectionId}
+                />
+              )}
+            </div>
+          </div>
+        </main>
+      </div>
+
+      {!focusMode && (
+        <StatusBar
+          onOpenFiles={() => {
+            setManaging(null);
+            const st = useAppStore.getState();
+            if (st.tabs.length) {
+              st.setScreen("work");
+              st.setPanel("sftp");
+            }
+          }}
         />
       )}
-
-      <main className="main">
-        {focusMode && (
-          <button
-            className="focus-exit"
-            title={`Sair do focus mode (${modShiftKey("F")} ou Esc)`}
-            onClick={() => void setFocus(false)}
-          >
-            <Minimize2 size={13} /> sair do foco
-          </button>
-        )}
-
-        <div className="tabbar">
-          {/* Um único botão, sempre o mesmo ícone e sem estado "ligado": ele
-              alterna a barra lateral, e quem mostra o estado é a própria
-              barra estar visível ou não. */}
-          <button
-            className="icon-btn tabbar__toggle"
-            aria-label="Alternar barra lateral"
-            title={
-              !sidebarOpen
-                ? `Mostrar barra lateral (${modKey("B")})`
-                : sidebarRail
-                  ? `Expandir barra lateral (${modKey("B")}) — ${modShiftKey("B")} esconde`
-                  : `Recolher para ícones (${modKey("B")}) — ${modShiftKey("B")} esconde`
-            }
-            onClick={() => {
-              const s = useAppStore.getState();
-              if (!s.sidebarOpen) useAppStore.setState({ sidebarOpen: true });
-              else s.toggleSidebar();
-            }}
-          >
-            <PanelLeft size={14} />
-          </button>
-
-          {/* Só as abas rolam; o botão de recolher e a barra de ações ficam
-              fixos nas pontas. */}
-          <div className="tabbar__tabs" role="tablist" aria-label="Sessões abertas">
-          {tabs.map((t) => {
-            const s = tabSummary(t);
-            return (
-              <div
-                key={t.id}
-                ref={t.id === activeTabId ? activeTabRef : undefined}
-                className="tab"
-                role="tab"
-                tabIndex={t.id === activeTabId ? 0 : -1}
-                aria-selected={t.id === activeTabId}
-                data-active={t.id === activeTabId}
-                data-dragging={dragTabId === t.id}
-                draggable
-                // Reordena ao passar por cima, como nos navegadores: a aba
-                // arrastada troca de lugar na hora, sem marcador de inserção.
-                onDragStart={(e) => {
-                  setDragTabId(t.id);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", t.id);
-                }}
-                onDragOver={(e) => {
-                  if (!dragTabId || dragTabId === t.id) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  useAppStore.getState().moveTab(dragTabId, t.id);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragTabId(null);
-                }}
-                onDragEnd={() => setDragTabId(null)}
-                style={{ borderTopColor: t.id === activeTabId ? s.color : "transparent" }}
-                onClick={() => useAppStore.getState().setActiveTab(t.id)}
-              >
-                <span
-                  className="tab__status"
-                  style={{
-                    background:
-                      s.status === "open"
-                        ? "var(--ok)"
-                        : s.status === "connecting"
-                          ? "var(--warn)"
-                          : "var(--danger)",
-                  }}
-                />
-                <ConnIcon name={s.icon} size={13} color={s.color} />
-                <span
-                  style={{ overflow: "hidden", textOverflow: "ellipsis" }}
-                  title={s.detail ?? undefined}
-                >
-                  {s.title}
-                </span>
-                {s.extra > 0 && <span className="tab__panes">⊞{s.extra}</span>}
-                {s.isProduction && <span className="prod-badge">PROD</span>}
-                <span
-                  className="tab__close"
-                  role="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void closeTab(t.id);
-                  }}
-                >
-                  <X size={12} />
-                </span>
-              </div>
-            );
-          })}
-          </div>
-
-          <div className="toolbar">
-            {broadcast && <span className="broadcast-badge">BROADCAST</span>}
-            <button
-              className="icon-btn"
-              aria-label={`Dividir painel (${modKey("D")} lado a lado, ${modShiftKey("D")} empilhado)`}
-              title={`Dividir painel (${modKey("D")} lado a lado, ${modShiftKey("D")} empilhado)`}
-              disabled={!activePane}
-              onClick={() => splitActive("row")}
-            >
-              <SquareSplitHorizontal size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Diminuir fonte (${modKey("−")})`}
-              title={`Diminuir fonte (${modKey("−")})`}
-              onClick={() => useAppStore.getState().setFontSize(fontSize - 1)}
-            >
-              <Minus size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Aumentar fonte (${modKey("+")})`}
-              title={`Aumentar fonte (${modKey("+")})`}
-              onClick={() => useAppStore.getState().setFontSize(fontSize + 1)}
-            >
-              <Plus size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label="Enviar o que eu digitar para todas as sessões abertas"
-              data-active={broadcast}
-              title="Enviar o que eu digitar para todas as sessões abertas"
-              onClick={toggleBroadcast}
-            >
-              <Radio size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Snippets — comandos salvos, digitados na sessão ativa (${modKey("K")})`}
-              disabled={!activePane?.sessionId}
-              title={`Snippets — comandos salvos, digitados na sessão ativa (${modKey("K")})`}
-              onClick={() => {
-                setPaletteSnippets(true);
-                setPaletteOpen(true);
-              }}
-            >
-              <TerminalSquare size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label="Gravar a sessão"
-              data-recording={!!activePane?.recording}
-              disabled={!activePane?.sessionId}
-              title={
-                activePane?.recording
-                  ? `Gravando em ${activePane.recording} — clique para parar`
-                  : "Gravar a saída desta sessão em arquivo"
-              }
-              onClick={toggleRecording}
-            >
-              <Circle size={14} fill={activePane?.recording ? "currentColor" : "none"} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label="Modo somente leitura"
-              data-active={!!activePane?.readOnly}
-              disabled={!activePane?.sessionId}
-              title={
-                activePane?.readOnly
-                  ? "Somente leitura: nada do que você digitar é enviado — clique para destravar"
-                  : "Travar a sessão em somente leitura (nem teclado nem broadcast escrevem)"
-              }
-              onClick={toggleReadOnly}
-            >
-              {activePane?.readOnly ? <Lock size={14} /> : <LockOpen size={14} />}
-            </button>
-            <button
-              className="icon-btn"
-              aria-label="Exportar a sessão em HTML"
-              disabled={!activePane?.sessionId}
-              title="Exportar o que está na tela (scrollback) em HTML, com cores"
-              onClick={exportScrollback}
-            >
-              <FileDown size={14} />
-            </button>
-            <FilesToolbarButton
-              open={openPanel === "sftp"}
-              sessionId={activePane?.sessionId}
-              isLocal={isLocalPane}
-            />
-            <button
-              className="icon-btn"
-              aria-label={`Containers e Kubernetes (${modShiftKey("C")})`}
-              data-active={openPanel === "docker"}
-              disabled={!activePane?.sessionId}
-              title={
-                isLocalPane
-                  ? `Containers e Kubernetes desta máquina: Docker, Podman, k3s (${modShiftKey("C")})`
-                  : `Containers e Kubernetes deste host: Docker, Podman, k3s (${modShiftKey("C")})`
-              }
-              onClick={() => useAppStore.getState().togglePanel("docker")}
-            >
-              <Container size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Rede do host (${modShiftKey("N")})`}
-              data-active={openPanel === "net"}
-              disabled={!activePane?.sessionId}
-              title={
-                isLocalPane
-                  ? `Rede desta máquina: IP, máscara, gateway e DNS (${modShiftKey("N")})`
-                  : `Rede deste host: IP, máscara, gateway e DNS (${modShiftKey("N")})`
-              }
-              onClick={() => useAppStore.getState().togglePanel("net")}
-            >
-              <Network size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Sistema do host (${modShiftKey("S")})`}
-              data-active={openPanel === "sys"}
-              disabled={!activePane?.sessionId}
-              title={
-                isLocalPane
-                  ? `Sistema desta máquina: carga, memória, disco, processos (${modShiftKey("S")})`
-                  : `Sistema deste host: carga, memória, disco, serviços, portas (${modShiftKey("S")})`
-              }
-              onClick={() => useAppStore.getState().togglePanel("sys")}
-            >
-              <Gauge size={14} />
-            </button>
-            <CopyPubkeyButton
-              key={activePane?.sessionId ?? "none"}
-              sessionId={activePane?.sessionId}
-              local={isLocalPane}
-            />
-            <button
-              className="icon-btn"
-              aria-label="Painel de túneis"
-              data-active={openPanel === "tunnels"}
-              disabled={isLocalPane || !activePane?.sessionId}
-              title={
-                isLocalPane
-                  ? "Túneis exigem sessão SSH"
-                  : "Túneis desta conexão (port forwarding)"
-              }
-              onClick={() => useAppStore.getState().togglePanel("tunnels")}
-            >
-              <Cable size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Histórico de comandos (${modShiftKey("H")})`}
-              data-active={openPanel === "history"}
-              disabled={!activePane?.sessionId}
-              title={`Comandos digitados nesta sessão — clique para rodar de novo (${modShiftKey("H")})`}
-              onClick={() => useAppStore.getState().togglePanel("history")}
-            >
-              <History size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Focus mode — tela cheia só com o terminal (${modShiftKey("F")})`}
-              data-active={focusMode}
-              title={`Focus mode — tela cheia só com o terminal (${modShiftKey("F")})`}
-              onClick={() => void setFocus(!focusMode)}
-            >
-              <Maximize2 size={14} />
-            </button>
-            <button
-              className="icon-btn"
-              aria-label={`Configurações (${modKey(",")})`}
-              title={`Configurações (${modKey(",")})`}
-              onClick={() => setManaging("prefs")}
-            >
-              <SettingsIcon size={14} />
-            </button>
-          </div>
-        </div>
-
-        {activePane && (
-          <div
-            className="session-strip"
-            data-production={activePane.isProduction}
-            style={activePane.isProduction ? undefined : { background: activePane.color }}
-          >
-            {activePane.readOnly && <span className="session-strip__tag">somente leitura</span>}
-          </div>
-        )}
-
-        <div className="workarea" data-broadcast={broadcast}>
-          {tabs.length === 0 ? (
-            <div className="empty">
-              <TerminalIcon size={30} />
-              <div>Escolha um servidor na barra lateral para conectar.</div>
-              <div>
-                <span className="kbd">{modKey("K")}</span> abre a busca rápida ·{" "}
-                <span className="kbd">{modKey("D")}</span> divide o painel
-              </div>
-            </div>
-          ) : (
-            tabs.map((t) => (
-              <div
-                key={t.id}
-                className="term-slot"
-                style={{ display: t.id === activeTabId ? "flex" : "none" }}
-              >
-                {renderLayout(t, t.layout, t.id === activeTabId)}
-              </div>
-            ))
-          )}
-
-          {openPanel === "sftp" && activePane?.sessionId && (
-            <FilesPanel
-              key={activePane.sessionId}
-              sessionId={activePane.sessionId}
-              connectionId={activePane.connectionId}
-              local={isLocalPane}
-            />
-          )}
-          {openPanel === "docker" && activePane?.sessionId && (
-            <DockerPanel
-              key={activePane.sessionId}
-              sessionId={activePane.sessionId}
-              local={isLocalPane}
-            />
-          )}
-          {openPanel === "net" && activePane?.sessionId && (
-            <NetworkPanel
-              key={activePane.sessionId}
-              sessionId={activePane.sessionId}
-              local={isLocalPane}
-            />
-          )}
-          {openPanel === "sys" && activePane?.sessionId && (
-            <SystemPanel
-              key={activePane.sessionId}
-              sessionId={activePane.sessionId}
-              connectionId={activePane.connectionId}
-              local={isLocalPane}
-            />
-          )}
-          {openPanel === "history" && activePane?.sessionId && (
-            <HistoryPanel
-              sessionId={activePane.sessionId}
-              connectionId={activePane.connectionId}
-              connectionName={activePane.title}
-              isProduction={activePane.isProduction}
-            />
-          )}
-          {openPanel === "tunnels" && remoteSessionId && activePane && (
-            <TunnelsPanel
-              key={remoteSessionId}
-              sessionId={remoteSessionId}
-              connectionId={activePane.connectionId}
-            />
-          )}
-        </div>
-      </main>
 
       {editing && <ConnectionSheet initial={editing} onClose={() => setEditing(null)} />}
-      {managing !== null && (
-        <ManagePanel
-          activeSessionId={activePane?.status === "open" ? activePane.sessionId : null}
-          activeSessionTitle={activePane?.title ?? null}
-          initialTab={managing}
-          onClose={() => setManaging(null)}
-        />
-      )}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
       {paletteOpen && (
         <CommandPalette
@@ -1569,16 +1494,40 @@ function SplitView({
   );
 }
 
-function FilesToolbarButton({
-  open,
-  sessionId,
-  isLocal,
-}: {
-  open: boolean;
-  sessionId?: string | null;
-  isLocal: boolean;
-}) {
-  const runningTransfers = useTransferQueue((s) =>
+/** Áreas do workspace, na ordem das abas. `null` é o terminal. */
+const VIEWS: {
+  kind: PanelKind;
+  label: string;
+  hint: string;
+  icon: typeof TerminalIcon;
+}[] = [
+  { kind: null, label: "Terminal", hint: "Terminal da sessão", icon: TerminalIcon },
+  { kind: "sftp", label: "Arquivos", hint: `Explorador e SFTP (${modKey("E")})`, icon: FolderTree },
+  {
+    kind: "docker",
+    label: "Containers",
+    hint: `Docker, Podman e Kubernetes (${modShiftKey("C")})`,
+    icon: Container,
+  },
+  {
+    kind: "sys",
+    label: "Sistema",
+    hint: `Carga, memória, disco, serviços e portas (${modShiftKey("S")})`,
+    icon: Gauge,
+  },
+  { kind: "net", label: "Rede", hint: `IP, máscara, gateway e DNS (${modShiftKey("N")})`, icon: Network },
+  { kind: "tunnels", label: "Túneis", hint: `Port forwarding (${modShiftKey("T")})`, icon: Cable },
+  {
+    kind: "history",
+    label: "Histórico",
+    hint: `Comandos já digitados (${modShiftKey("H")})`,
+    icon: History,
+  },
+];
+
+/** Contador na aba Arquivos: transferências e compactações em andamento. */
+function FilesActivity({ sessionId }: { sessionId?: string | null }) {
+  const transfers = useTransferQueue((s) =>
     sessionId
       ? s.items.filter(
           (t) =>
@@ -1586,47 +1535,16 @@ function FilesToolbarButton({
         ).length
       : 0,
   );
-  const runningZipCount = useZipQueue((s) =>
+  const zips = useZipQueue((s) =>
     sessionId
       ? s.jobs.filter((j) => j.sessionId === sessionId && j.status === "running").length
       : 0,
   );
-  const firstZipPct = useZipQueue((s) => {
-    if (!sessionId) return null;
-    const job = s.jobs.find((j) => j.sessionId === sessionId && j.status === "running");
-    if (!job) return null;
-    const p = job.progress;
-    if (p.phase === "downloading" && p.bytesTotal > 0) {
-      return Math.min(100, Math.round((p.bytesDone / p.bytesTotal) * 100));
-    }
-    if (p.phase === "zipping" && p.filesTotal > 0) {
-      return Math.min(100, Math.round((p.filesDone / p.filesTotal) * 100));
-    }
-    return null;
-  });
-  const activeCount = runningTransfers + runningZipCount;
-
-  const baseTitle = isLocal
-    ? `Explorador de arquivos desta máquina e Docker (${modKey("E")})`
-    : `Arquivos deste host: Explorador e SFTP (${modKey("E")})`;
-
-  let bgSuffix = "";
-  if (activeCount > 0) {
-    const pctText = firstZipPct !== null ? ` (${firstZipPct}%)` : "";
-    bgSuffix = ` — ${activeCount} ${activeCount === 1 ? "tarefa ativa" : "tarefas ativas"}${pctText}`;
-  }
-
+  const count = transfers + zips;
+  if (count === 0) return null;
   return (
-    <button
-      className="icon-btn"
-      aria-label={`Arquivos: Explorador e SFTP (${modKey("E")})`}
-      data-active={open}
-      disabled={!sessionId}
-      title={`${baseTitle}${bgSuffix}`}
-      onClick={() => useAppStore.getState().togglePanel("sftp")}
-    >
-      <FolderTree size={14} />
-      {activeCount > 0 && !open && <span className="icon-btn__dot" aria-hidden="true" />}
-    </button>
+    <span className="ws-tab__count" title={`${count} em andamento`}>
+      {count}
+    </span>
   );
 }

@@ -75,6 +75,18 @@ impl TransferRegistry {
         }
     }
 
+    /// Para tudo cujo id começa com `prefix` — os streams de uma janela que
+    /// fechou sem ter tempo de avisar.
+    pub fn cancel_prefix(&self, prefix: &str) {
+        if let Ok(m) = self.map.lock() {
+            for (id, flag) in m.iter() {
+                if id.starts_with(prefix) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
     pub fn finish(&self, id: &str) {
         if let Ok(mut m) = self.map.lock() {
             m.remove(id);

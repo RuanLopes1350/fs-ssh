@@ -66,6 +66,19 @@ pub fn run() {
             });
             Ok(())
         })
+        // As janelas de logs dependem das sessões da janela principal: fechar
+        // a principal encerra o app em vez de deixar janelas órfãs abertas.
+        .on_window_event(|window, event| {
+            if !matches!(event, tauri::WindowEvent::Destroyed) {
+                return;
+            }
+            if window.label() == "main" {
+                window.app_handle().exit(0);
+            } else if let Some(state) = window.try_state::<AppState>() {
+                // Janela de logs fechada: encerra o `logs -f` dela no servidor.
+                state.transfers.cancel_prefix(&format!("{}:", window.label()));
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // conexões, pastas, temas, snippets
             cmd::conn::conn_list,
@@ -104,6 +117,8 @@ pub fn run() {
             cmd::ssh::docker_ps,
             cmd::ssh::docker_images,
             cmd::ssh::docker_action,
+            cmd::ssh::container_logs,
+            cmd::ssh::container_logs_stop,
             cmd::ssh::docker_image_rm,
             cmd::ssh::kube_pods,
             cmd::ssh::kube_pod_delete,

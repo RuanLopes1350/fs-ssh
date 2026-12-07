@@ -992,7 +992,12 @@ pub async fn fs_rename(
     }
 }
 
-/// Remove arquivo ou diretório vazio no Host ou container Docker.
+/// Remove arquivo ou diretório (com todo o conteúdo) no Host ou container.
+///
+/// `sudo` repete a exclusão com privilégio de administrador, para o que o
+/// usuário da sessão não pode apagar. Sem `sudo_password` usa `sudo -n`, que
+/// só passa onde não há pedido de senha; com ela, a senha vai pela entrada
+/// padrão do comando — nunca pela linha de comando.
 #[tauri::command]
 pub async fn fs_remove(
     state: State<'_, AppState>,
@@ -1000,32 +1005,87 @@ pub async fn fs_remove(
     target: ExplorerTarget,
     path: String,
     is_dir: bool,
+    sudo: Option<bool>,
+    sudo_password: Option<String>,
 ) -> AppResult<()> {
+    let sudo = sudo.unwrap_or(false);
     let handle = state.sessions.get(&session_id).await?;
+    // Apagar uma árvore inteira não tem volta: caminhos relativos, com `..` ou
+    // que sejam um diretório de sistema são recusados antes de qualquer comando.
+    if is_dir || sudo {
+        guard_recursive_remove(&path, matches!(session_env(&handle), SessionEnv::NativeLocal))?;
+    }
+    // `-f` também nos arquivos: sem terminal o `rm` não pergunta nada, e com
+    // `sudo` o arquivo protegido contra escrita é exatamente o caso de uso.
+    let rm = format!("rm {} -- {}", if is_dir { "-rf" } else { "-f" }, quote(&path));
+
     match target {
         ExplorerTarget::Host => match session_env(&handle) {
-            SessionEnv::Ssh => {
-                let s = handle.sftp().await?;
-                if is_dir {
-                    s.remove_dir(path).await?;
-                } else {
-                    s.remove_file(path).await?;
+            SessionEnv::Ssh if sudo => {
+                // LC_ALL=C: as mensagens do sudo voltam em inglês, e é por elas
+                // que a interface sabe se falta a senha ou se ela está errada.
+                let (code, out) = match sudo_password {
+                    Some(password) => {
+                        let mut input = password.into_bytes();
+                        input.push(b'\n');
+                        handle
+                            .exec_with_input(
+                                format!("LC_ALL=C sudo -S -p '' {rm} 2>&1"),
+                                input,
+                                Duration::from_secs(600),
+                            )
+                            .await?
+                    }
+                    None => handle.exec(format!("LC_ALL=C sudo -n {rm} 2>&1")).await?,
+                };
+                if code != 0 {
+                    let msg = String::from_utf8_lossy(&out).trim().to_string();
+                    return Err(AppError::msg(if msg.is_empty() {
+                        "falha ao excluir como administrador".to_string()
+                    } else {
+                        msg
+                    }));
                 }
                 Ok(())
             }
+            SessionEnv::Ssh if is_dir => {
+                // Uma árvore grande passa do teto do exec comum; o stream não
+                // tem limite de tempo e guarda só o começo da saída de erro.
+                run_stream_checked(
+                    &handle,
+                    format!("LC_ALL=C {rm} 2>&1"),
+                    Arc::new(AtomicBool::new(false)),
+                    "falha ao excluir a pasta",
+                )
+                .await
+            }
+            SessionEnv::Ssh => {
+                handle.sftp().await?.remove_file(path).await?;
+                Ok(())
+            }
             SessionEnv::NativeLocal => {
+                if sudo {
+                    return Err(AppError::msg(
+                        "elevação não está disponível no terminal local — use `sudo` no terminal",
+                    ));
+                }
                 if is_dir {
-                    tokio::fs::remove_dir(path).await?;
+                    tokio::fs::remove_dir_all(path).await?;
                 } else {
                     tokio::fs::remove_file(path).await?;
                 }
                 Ok(())
             }
             SessionEnv::Wsl(_) => {
-                let verb = if is_dir { "rmdir" } else { "rm" };
+                if sudo && sudo_password.is_some() {
+                    return Err(AppError::msg(
+                        "no WSL a elevação só funciona sem senha — use `sudo` no terminal",
+                    ));
+                }
+                let prefix = if sudo { "sudo -n " } else { "" };
                 exec_checked(
                     &handle,
-                    format!("{verb} -- {} 2>&1", quote(&path)),
+                    format!("LC_ALL=C {prefix}{rm} 2>&1"),
                     "falha ao excluir",
                 )
                 .await
@@ -1033,11 +1093,36 @@ pub async fn fs_remove(
         },
         ExplorerTarget::Docker { id, .. } => {
             validate_container_id(&id)?;
-            let verb = if is_dir { "rmdir" } else { "rm" };
-            let cmd = docker_exec_cmd(&handle, &id, &format!("{verb} -- {}", quote(&path)));
+            let cmd = docker_exec_cmd(&handle, &id, &rm);
             exec_docker_checked(&handle, cmd, "falha ao excluir no container").await
         }
     }
+}
+
+/// Diretórios que nenhuma exclusão recursiva pode ter como alvo.
+const PROTECTED_DIRS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/media", "/mnt",
+    "/opt", "/proc", "/root", "/run", "/sbin", "/snap", "/srv", "/sys", "/tmp", "/usr",
+    "/usr/bin", "/usr/lib", "/usr/local", "/usr/sbin", "/usr/share", "/var", "/var/lib",
+    "/var/log",
+];
+
+fn guard_recursive_remove(path: &str, native_local: bool) -> AppResult<()> {
+    // No Windows local os caminhos têm outra forma; ali a exclusão é a do
+    // próprio sistema de arquivos, sem shell nem elevação.
+    if native_local && cfg!(target_os = "windows") {
+        return Ok(());
+    }
+    let trimmed = path.trim_end_matches('/');
+    if !path.starts_with('/') || path.split('/').any(|part| part == ".." || part == ".") {
+        return Err(AppError::msg("caminho inválido para exclusão"));
+    }
+    if trimmed.is_empty() || PROTECTED_DIRS.contains(&trimmed) {
+        return Err(AppError::msg(format!(
+            "{path} é um diretório de sistema e não pode ser excluído por aqui"
+        )));
+    }
+    Ok(())
 }
 
 /// Altera permissões octais (`chmod`) no Host ou container Docker.
@@ -2574,6 +2659,16 @@ async fn exec_docker_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_remove_refuses_system_and_odd_paths() {
+        for bad in ["/", "//", "/etc", "/etc/", "/usr/local", "relativo/x", "/a/../etc", "/a/./b", ""] {
+            assert!(guard_recursive_remove(bad, false).is_err(), "{bad} deveria ser recusado");
+        }
+        for ok in ["/srv/app", "/home/ana/tmp", "/var/www/site", "/etc/nginx/old"] {
+            assert!(guard_recursive_remove(ok, false).is_ok(), "{ok} deveria passar");
+        }
+    }
 
     #[test]
     fn parses_gnu_ls_output_with_spaces_symlinks_and_devices() {

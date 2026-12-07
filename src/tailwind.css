@@ -34,20 +34,21 @@
   }
 }
 
-/* As cores espelham as variáveis de `styles.css` para os dois mundos casarem. */
+/* As cores apontam para as variáveis de `styles.css`: assim os utilitários
+   acompanham o tema claro/escuro sem duplicar a paleta. */
 @theme {
-  --color-background: #0b0e14;
-  --color-surface: #11151d;
-  --color-hover: #1a1f2b;
-  --color-line: #222836;
-  --color-line-strong: #2f374a;
-  --color-foreground: #dbe1ea;
-  --color-dim: #8b95a7;
-  --color-faint: #5c6678;
-  --color-accent: #58a6ff;
-  --color-danger: #f87171;
-  --color-warn: #fbbf24;
-  --color-ok: #4ade80;
+  --color-background: var(--bg);
+  --color-surface: var(--bg-raised);
+  --color-hover: var(--bg-hover);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-foreground: var(--text);
+  --color-dim: var(--text-dim);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
 
   --radius-app: 7px;
 

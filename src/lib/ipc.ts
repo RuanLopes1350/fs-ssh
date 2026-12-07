@@ -195,6 +195,21 @@ export const api = {
     container: string,
     engine?: ContainerEngineKind,
   ) => invoke<void>("docker_action", { sessionId, action, container, engine }),
+  /** Acompanha os logs de um container ou Pod até parar; devolve o código de saída. */
+  containerLogs: (
+    args: {
+      sessionId: string;
+      streamId: string;
+      container: string;
+      namespace?: string | null;
+      engine?: string | null;
+      tail: number;
+      timestamps: boolean;
+    },
+    onOutput: Channel<ArrayBuffer>,
+  ) => invoke<number>("container_logs", { ...args, onOutput }),
+  containerLogsStop: (streamId: string) =>
+    invoke<boolean>("container_logs_stop", { streamId }),
   dockerImageRm: (
     sessionId: string,
     image: string,
@@ -324,8 +339,22 @@ export const api = {
     invoke<void>("fs_mkdir", { sessionId, target, path }),
   fsRename: (sessionId: string, target: ExplorerTarget, from: string, to: string) =>
     invoke<void>("fs_rename", { sessionId, target, from, to }),
-  fsRemove: (sessionId: string, target: ExplorerTarget, path: string, isDir: boolean) =>
-    invoke<void>("fs_remove", { sessionId, target, path, isDir }),
+  fsRemove: (
+    sessionId: string,
+    target: ExplorerTarget,
+    path: string,
+    isDir: boolean,
+    /** Repete como administrador; sem senha tenta `sudo -n`. */
+    elevate?: { password?: string },
+  ) =>
+    invoke<void>("fs_remove", {
+      sessionId,
+      target,
+      path,
+      isDir,
+      sudo: !!elevate,
+      sudoPassword: elevate?.password ?? null,
+    }),
   fsChmod: (sessionId: string, target: ExplorerTarget, path: string, mode: number) =>
     invoke<void>("fs_chmod", { sessionId, target, path, mode }),
   fsDownload: (

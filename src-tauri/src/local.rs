@@ -476,6 +476,11 @@ async fn run_local_session(
                 }
                 // Recursos que só existem sobre SSH. A mensagem é explícita
                 // para o frontend poder mostrá-la sem adivinhar.
+                Some(SessionCmd::ExecInput { reply, .. }) => {
+                    let _ = reply.send(Err(
+                        "elevação com senha só existe em sessões SSH".into(),
+                    ));
+                }
                 Some(SessionCmd::OpenSftp(reply)) => {
                     let _ = reply.send(Err("o terminal local não tem SFTP".into()));
                 }

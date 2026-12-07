@@ -5,6 +5,8 @@ import ReactDOM from "react-dom/client";
 // das camadas certas (veja o comentário lá).
 import "./tailwind.css";
 import App from "./App";
+import { LogWindow } from "./docker/LogWindow";
+import { logTargetFromUrl } from "./docker/logWindows";
 
 /**
  * Desliga o menu de contexto nativo do WKWebView.
@@ -19,8 +21,12 @@ document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
 });
 
+// A mesma página serve a janela principal e as de logs de containers; o que
+// decide é a URL com que a janela foi aberta.
+const logTarget = logTargetFromUrl();
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    {logTarget ? <LogWindow target={logTarget} /> : <App />}
   </React.StrictMode>,
 );
