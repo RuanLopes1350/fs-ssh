@@ -50,6 +50,8 @@ import type {
   ZipCpuLimit,
 } from "../lib/types";
 import { ChmodDialog } from "../sftp/SftpPanel";
+import { useShallow } from "zustand/react/shallow";
+
 import { useAppStore } from "../store/useAppStore";
 import { useTransferQueue } from "../sftp/queue";
 import { useZipQueue, type ZipJob } from "./zipQueue";
@@ -180,16 +182,15 @@ export function ExplorerView({
   const dirReqRef = useRef(0);
   const previewReqRef = useRef(0);
 
-  const queue = useTransferQueue();
-  const zipQueue = useZipQueue();
-  const sessionZipJobs = zipQueue.jobs.filter((j) => j.sessionId === sessionId);
-  const runningZipCount = sessionZipJobs.filter((j) => j.status === "running").length;
-  const activeTransfers = queue.items.filter(
-    (t) => t.sessionId === sessionId && (t.status === "running" || t.status === "queued"),
+  // Só números saem das filas para este componente: assinar a fila inteira
+  // redesenhava o explorador todo (lista de arquivos inclusa) a cada tique de
+  // progresso. Quem desenha o progresso é o `ExplorerTransfers`, lá embaixo.
+  const runningZipCount = useZipQueue(
+    (s) => s.jobs.filter((j) => j.sessionId === sessionId && j.status === "running").length,
   );
-  const settledCount = queue.items.filter(
-    (t) => t.sessionId === sessionId && t.status === "done",
-  ).length;
+  const settledCount = useTransferQueue(
+    (s) => s.items.filter((t) => t.sessionId === sessionId && t.status === "done").length,
+  );
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -549,7 +550,7 @@ export function ExplorerView({
       });
       if (!dest) return;
 
-      zipQueue.start({
+      useZipQueue.getState().start({
         sessionId,
         target,
         remotePath: folder.path,
@@ -1237,32 +1238,7 @@ export function ExplorerView({
         )}
       </div>
 
-      {/* Progresso persistente de compactação (.zip) + download segmentado de pastas */}
-      {sessionZipJobs.map((job) => (
-        <ZipProgressBar
-          key={job.id}
-          job={job}
-          onCancel={() => zipQueue.cancel(job.id)}
-          onDismiss={() => zipQueue.dismiss(job.id)}
-        />
-      ))}
-
-      {/* Progresso compacto de transferências SFTP disparadas pelo Explorador */}
-      {activeTransfers.length > 0 && (
-        <div className="explorer__transfer">
-          <Spinner size={11} />
-          <span className="file__name">
-            {activeTransfers[0].direction === "up" ? "Enviando" : "Baixando"}{" "}
-            {activeTransfers[0].label}
-            {activeTransfers.length > 1 ? ` (+${activeTransfers.length - 1})` : ""}
-          </span>
-          <span className="muted">
-            {activeTransfers[0].total > 0
-              ? `${Math.round((activeTransfers[0].transferred / activeTransfers[0].total) * 100)}%`
-              : formatBytes(activeTransfers[0].transferred)}
-          </span>
-        </div>
-      )}
+      <ExplorerTransfers sessionId={sessionId} />
 
       {/* Barra de status */}
       <div className="explorer__status">
@@ -1520,6 +1496,56 @@ function ZipDownloadDialog({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Progresso de compactações e transferências do explorador.
+ *
+ * Componente à parte de propósito: é o único trecho que muda a cada tique de
+ * progresso, então é o único que assina as filas.
+ */
+function ExplorerTransfers({ sessionId }: { sessionId: string }) {
+  const sessionZipJobs = useZipQueue(
+    useShallow((s) => s.jobs.filter((j) => j.sessionId === sessionId)),
+  );
+  const activeTransfers = useTransferQueue(
+    useShallow((s) =>
+      s.items.filter(
+        (t) => t.sessionId === sessionId && (t.status === "running" || t.status === "queued"),
+      ),
+    ),
+  );
+
+  return (
+    <>
+      {/* Progresso persistente de compactação (.zip) + download segmentado de pastas */}
+      {sessionZipJobs.map((job) => (
+        <ZipProgressBar
+          key={job.id}
+          job={job}
+          onCancel={() => useZipQueue.getState().cancel(job.id)}
+          onDismiss={() => useZipQueue.getState().dismiss(job.id)}
+        />
+      ))}
+
+      {/* Progresso compacto de transferências SFTP disparadas pelo Explorador */}
+      {activeTransfers.length > 0 && (
+        <div className="explorer__transfer">
+          <Spinner size={11} />
+          <span className="file__name">
+            {activeTransfers[0].direction === "up" ? "Enviando" : "Baixando"}{" "}
+            {activeTransfers[0].label}
+            {activeTransfers.length > 1 ? ` (+${activeTransfers.length - 1})` : ""}
+          </span>
+          <span className="muted">
+            {activeTransfers[0].total > 0
+              ? `${Math.round((activeTransfers[0].transferred / activeTransfers[0].total) * 100)}%`
+              : formatBytes(activeTransfers[0].transferred)}
+          </span>
+        </div>
+      )}
+    </>
   );
 }
 

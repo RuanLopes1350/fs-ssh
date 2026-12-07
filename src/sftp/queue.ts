@@ -11,6 +11,9 @@ import type { Progress } from "../lib/types";
  */
 const MAX_PARALLEL = 2;
 
+/** De quanto em quanto tempo o progresso acumulado entra no store. */
+const PROGRESS_FLUSH_MS = 150;
+
 export type TransferStatus = "queued" | "running" | "paused" | "done" | "error";
 
 export interface QueuedTransfer {
@@ -40,6 +43,16 @@ interface QueueStore {
     remote: string;
     label?: string;
   }) => string;
+  /** Enfileira um lote de uma vez — uma pasta inteira é um único `set`. */
+  enqueueMany: (
+    list: {
+      sessionId: string;
+      direction: "up" | "down";
+      local: string;
+      remote: string;
+      label?: string;
+    }[],
+  ) => void;
   pause: (id: string) => void;
   resume: (id: string) => void;
   remove: (id: string) => void;
@@ -50,8 +63,61 @@ interface QueueStore {
 }
 
 export const useTransferQueue = create<QueueStore>((set, get) => {
-  const patch = (id: string, p: Partial<QueuedTransfer>) =>
-    set((s) => ({ items: s.items.map((t) => (t.id === id ? { ...t, ...p } : t)) }));
+  /**
+   * Progresso esperando para entrar no store.
+   *
+   * O Rust manda um evento a cada 100 ms por transferência; aplicar cada um
+   * na hora era um `set` — e uma volta de render em todo assinante — por
+   * evento. Os tiques são acumulados e entram juntos, em uma passada só.
+   */
+  const pendingProgress = new Map<string, Partial<QueuedTransfer>>();
+  let progressTimer: number | undefined;
+
+  const flushProgress = () => {
+    window.clearTimeout(progressTimer);
+    progressTimer = undefined;
+    if (pendingProgress.size === 0) return;
+    const batch = new Map(pendingProgress);
+    pendingProgress.clear();
+    set((s) => ({
+      items: s.items.map((t) => {
+        const p = batch.get(t.id);
+        return p ? { ...t, ...p } : t;
+      }),
+    }));
+  };
+
+  /** Mudança de estado: entra na hora, levando junto o progresso pendente. */
+  const patch = (id: string, p: Partial<QueuedTransfer>) => {
+    pendingProgress.set(id, { ...pendingProgress.get(id), ...p });
+    flushProgress();
+  };
+
+  /** Só bytes andando: pode esperar o próximo lote. */
+  const patchSoon = (id: string, p: Partial<QueuedTransfer>) => {
+    pendingProgress.set(id, { ...pendingProgress.get(id), ...p });
+    progressTimer ??= window.setTimeout(flushProgress, PROGRESS_FLUSH_MS);
+  };
+
+  const makeItem = (t: {
+    sessionId: string;
+    direction: "up" | "down";
+    local: string;
+    remote: string;
+    label?: string;
+  }): QueuedTransfer => ({
+    id: crypto.randomUUID(),
+    sessionId: t.sessionId,
+    direction: t.direction,
+    local: t.local,
+    remote: t.remote,
+    label: t.label ?? (t.direction === "up" ? t.local : t.remote).split(/[/\\]/).pop() ?? "",
+    transferred: 0,
+    total: 0,
+    status: "queued",
+    error: null,
+    at: Date.now(),
+  });
 
   /** Dispara o que estiver na fila enquanto houver vaga. */
   const pump = () => {
@@ -79,13 +145,18 @@ export const useTransferQueue = create<QueueStore>((set, get) => {
             ? "paused"
             : "done"
         : "running";
-      patch(t.id, {
+      const next = {
         transferred: p.transferred,
         total: p.total,
         status,
         error: p.error ?? null,
-      });
-      if (p.done) pump();
+      };
+      if (p.done) {
+        patch(t.id, next);
+        pump();
+      } else {
+        patchSoon(t.id, next);
+      }
     };
 
     try {
@@ -111,28 +182,18 @@ export const useTransferQueue = create<QueueStore>((set, get) => {
   return {
     items: [],
 
-    enqueue: ({ sessionId, direction, local, remote, label }) => {
-      const id = crypto.randomUUID();
-      set((s) => ({
-        items: [
-          ...s.items,
-          {
-            id,
-            sessionId,
-            direction,
-            local,
-            remote,
-            label: label ?? (direction === "up" ? local : remote).split(/[/\\]/).pop() ?? "",
-            transferred: 0,
-            total: 0,
-            status: "queued",
-            error: null,
-            at: Date.now(),
-          },
-        ],
-      }));
+    enqueue: (t) => {
+      const item = makeItem(t);
+      set((s) => ({ items: [...s.items, item] }));
       pump();
-      return id;
+      return item.id;
+    },
+
+    enqueueMany: (list) => {
+      if (list.length === 0) return;
+      const added = list.map(makeItem);
+      set((s) => ({ items: [...s.items, ...added] }));
+      pump();
     },
 
     pause: (id) => {

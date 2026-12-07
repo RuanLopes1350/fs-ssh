@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { listen } from "@tauri-apps/api/event";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -37,7 +38,7 @@ import type {
   SftpBookmark,
   Transfer,
 } from "../lib/types";
-import { useTransferQueue } from "./queue";
+import { useTransferQueue, type QueuedTransfer } from "./queue";
 
 /** Carga arrastada. `dir` diz de qual painel o item saiu. */
 interface DragPayload {
@@ -92,8 +93,11 @@ export function SftpPanel({
   const [showHistory, setShowHistory] = useState(false);
   const [bookmarks, setBookmarks] = useState<SftpBookmark[]>([]);
 
-  const queue = useTransferQueue();
-  const transfers = queue.items.filter((t) => t.sessionId === sessionId);
+  // Só contagens: a lista da fila (que muda a cada tique de progresso) é
+  // desenhada pelo `TransferRows`, sem arrastar os dois painéis de arquivos.
+  const transferCount = useTransferQueue(
+    (s) => s.items.filter((t) => t.sessionId === sessionId).length,
+  );
 
   const loadBookmarks = useCallback(async () => {
     try {
@@ -214,15 +218,19 @@ export function SftpPanel({
           else await api.localMkdirP(dir);
         }
 
-        for (const file of entries.filter((e) => !e.isDir)) {
-          useTransferQueue.getState().enqueue({
-            sessionId,
-            direction,
-            local: direction === "up" ? join(srcPath, file.rel) : join(base, file.rel),
-            remote: direction === "up" ? join(base, file.rel) : join(srcPath, file.rel),
-            label: `${name}/${file.rel}`,
-          });
-        }
+        // A pasta inteira entra na fila de uma vez: um arquivo por vez era
+        // uma cópia da fila (e um aviso a todo assinante) por arquivo.
+        useTransferQueue.getState().enqueueMany(
+          entries
+            .filter((e) => !e.isDir)
+            .map((file) => ({
+              sessionId,
+              direction,
+              local: direction === "up" ? join(srcPath, file.rel) : join(base, file.rel),
+              remote: direction === "up" ? join(base, file.rel) : join(srcPath, file.rel),
+              label: `${name}/${file.rel}`,
+            })),
+        );
         if (entries.length === 0) setError(`${name} está vazia — só a pasta foi criada.`);
       } catch (e) {
         setError(asAppError(e).message);
@@ -233,7 +241,9 @@ export function SftpPanel({
 
   // A listagem só faz sentido depois que a transferência termina; observar a
   // fila evita recarregar a cada bloco copiado.
-  const settled = transfers.filter((t) => t.status === "done").length;
+  const settled = useTransferQueue(
+    (s) => s.items.filter((t) => t.sessionId === sessionId && t.status === "done").length,
+  );
   useEffect(() => {
     if (settled === 0) return;
     void loadRemote(remotePath);
@@ -684,13 +694,11 @@ export function SftpPanel({
         </div>
       </div>
 
-      {(transfers.length > 0 || showHistory) && (
+      {(transferCount > 0 || showHistory) && (
         <div className="transfers">
           <div className="transfers__head">
             <span className="muted">
-              {transfers.length > 0
-                ? `${transfers.filter((t) => t.status === "running").length} em curso · ${transfers.length} na fila`
-                : "Fila vazia"}
+              <TransferSummary sessionId={sessionId} />
             </span>
             <button
               className="icon-btn"
@@ -703,80 +711,19 @@ export function SftpPanel({
             <button
               className="icon-btn"
               title="Limpar o que já terminou"
-              onClick={() => queue.clearFinished()}
+              onClick={() => useTransferQueue.getState().clearFinished()}
             >
               <Trash2 size={13} />
             </button>
           </div>
 
-          {transfers.map((t) => (
-            <div key={t.id} className="transfer">
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {t.direction === "up" ? (
-                  <ArrowUpFromLine size={11} />
-                ) : (
-                  <ArrowDownToLine size={11} />
-                )}
-                <span className="file__name" title={t.direction === "up" ? t.remote : t.local}>
-                  {t.label}
-                </span>
-                <span className="muted" style={{ flex: 1, textAlign: "right" }}>
-                  {t.error
-                    ? t.error
-                    : t.status === "done"
-                      ? "concluído"
-                      : t.status === "queued"
-                        ? "na fila"
-                        : t.status === "paused"
-                          ? `pausado em ${humanSize(t.transferred)}`
-                          : `${humanSize(t.transferred)} / ${humanSize(t.total)}`}
-                </span>
-                {(t.status === "running" || t.status === "queued") && (
-                  <button
-                    className="icon-btn"
-                    title="Pausar (retomar continua de onde parou)"
-                    onClick={() => queue.pause(t.id)}
-                  >
-                    <Pause size={12} />
-                  </button>
-                )}
-                {(t.status === "paused" || t.status === "error") && (
-                  <button
-                    className="icon-btn"
-                    title={t.status === "error" ? "Tentar de novo" : "Retomar"}
-                    onClick={() => queue.resume(t.id)}
-                  >
-                    <Play size={12} />
-                  </button>
-                )}
-                <button
-                  className="icon-btn"
-                  title="Tirar da fila"
-                  onClick={() => queue.remove(t.id)}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-              <div className="progress">
-                <div
-                  style={{
-                    width: `${t.total ? Math.min(100, (t.transferred / t.total) * 100) : 0}%`,
-                    background: t.error
-                      ? "var(--danger)"
-                      : t.status === "paused"
-                        ? "var(--warn)"
-                        : undefined,
-                  }}
-                />
-              </div>
-            </div>
-          ))}
+          <TransferRows sessionId={sessionId} />
 
           {showHistory && <TransferHistory />}
         </div>
       )}
 
-      {transfers.length === 0 && !showHistory && (
+      {transferCount === 0 && !showHistory && (
         <button
           className="transfers__toggle"
           title="Histórico de transferências"
@@ -1464,3 +1411,116 @@ function parent(path: string) {
   const idx = p.lastIndexOf("/");
   return idx <= 0 ? "/" : p.slice(0, idx);
 }
+
+/** Quantas linhas da fila são desenhadas; o resto vira um contador. */
+const MAX_TRANSFER_ROWS = 200;
+
+/** "2 em curso · 40 na fila" — assina só o que precisa para esse texto. */
+function TransferSummary({ sessionId }: { sessionId: string }) {
+  const total = useTransferQueue((s) => s.items.filter((t) => t.sessionId === sessionId).length);
+  const running = useTransferQueue(
+    (s) => s.items.filter((t) => t.sessionId === sessionId && t.status === "running").length,
+  );
+  return <>{total > 0 ? `${running} em curso · ${total} na fila` : "Fila vazia"}</>;
+}
+
+/**
+ * Linhas da fila de transferências desta sessão.
+ *
+ * Acima do teto, as que estão em andamento vêm primeiro e o resto vira um
+ * contador: uma pasta com milhares de arquivos não vira milhares de linhas
+ * redesenhadas a cada tique.
+ */
+function TransferRows({ sessionId }: { sessionId: string }) {
+  const transfers = useTransferQueue(
+    useShallow((s) => s.items.filter((t) => t.sessionId === sessionId)),
+  );
+  const ordered =
+    transfers.length > MAX_TRANSFER_ROWS
+      ? [
+          ...transfers.filter((t) => t.status === "running"),
+          ...transfers.filter((t) => t.status !== "running"),
+        ]
+      : transfers;
+  const shown = ordered.slice(0, MAX_TRANSFER_ROWS);
+
+  return (
+    <>
+      {shown.map((t) => (
+        <TransferRow key={t.id} t={t} />
+      ))}
+      {ordered.length > shown.length && (
+        <div className="muted" style={{ padding: "6px 8px", fontSize: 11 }}>
+          + {ordered.length - shown.length} na fila (aparecem conforme as de cima saem)
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Uma linha da fila. `memo`: só redesenha a transferência que andou. */
+const TransferRow = memo(function TransferRow({ t }: { t: QueuedTransfer }) {
+  const queue = useTransferQueue.getState();
+  return (
+    <div className="transfer">
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        {t.direction === "up" ? (
+          <ArrowUpFromLine size={11} />
+        ) : (
+          <ArrowDownToLine size={11} />
+        )}
+        <span className="file__name" title={t.direction === "up" ? t.remote : t.local}>
+          {t.label}
+        </span>
+        <span className="muted" style={{ flex: 1, textAlign: "right" }}>
+          {t.error
+            ? t.error
+            : t.status === "done"
+              ? "concluído"
+              : t.status === "queued"
+                ? "na fila"
+                : t.status === "paused"
+                  ? `pausado em ${humanSize(t.transferred)}`
+                  : `${humanSize(t.transferred)} / ${humanSize(t.total)}`}
+        </span>
+        {(t.status === "running" || t.status === "queued") && (
+          <button
+            className="icon-btn"
+            title="Pausar (retomar continua de onde parou)"
+            onClick={() => queue.pause(t.id)}
+          >
+            <Pause size={12} />
+          </button>
+        )}
+        {(t.status === "paused" || t.status === "error") && (
+          <button
+            className="icon-btn"
+            title={t.status === "error" ? "Tentar de novo" : "Retomar"}
+            onClick={() => queue.resume(t.id)}
+          >
+            <Play size={12} />
+          </button>
+        )}
+        <button
+          className="icon-btn"
+          title="Tirar da fila"
+          onClick={() => queue.remove(t.id)}
+        >
+          <X size={12} />
+        </button>
+      </div>
+      <div className="progress">
+        <div
+          style={{
+            width: `${t.total ? Math.min(100, (t.transferred / t.total) * 100) : 0}%`,
+            background: t.error
+              ? "var(--danger)"
+              : t.status === "paused"
+                ? "var(--warn)"
+                : undefined,
+          }}
+        />
+      </div>
+    </div>
+  );
+});
