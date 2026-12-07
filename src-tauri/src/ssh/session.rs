@@ -7,6 +7,7 @@ use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use tauri::ipc::{Channel as IpcChannel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter};
+use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 
@@ -21,6 +22,12 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 /// Descarrega antes do tick quando o buffer cresce demais, para não segurar
 /// memória nem atrasar rajadas grandes.
 const FLUSH_BYTES: usize = 64 * 1024;
+/// Comandos curtos (`Exec`) com canal aberto ao mesmo tempo, por sessão.
+///
+/// O OpenSSH aceita 10 canais de sessão por conexão (`MaxSessions`), e o
+/// terminal, o SFTP e os streams longos (logs, compactação) já ocupam alguns.
+/// Os comandos dos painéis esperam a vez aqui em vez de serem recusados.
+const MAX_EXEC_CHANNELS: usize = 4;
 
 pub enum SessionCmd {
     Write(Vec<u8>),
@@ -306,11 +313,42 @@ pub async fn run_session(
     // Mantido vivo apenas para o túnel do bastion não fechar embaixo da sessão.
     _jump: Option<russh::client::Handle<ClientHandler>>,
     channel: SshChannel<Msg>,
-    mut rx: mpsc::Receiver<SessionCmd>,
+    rx: mpsc::Receiver<SessionCmd>,
     out: IpcChannel<InvokeResponseBody>,
     app: AppHandle,
     session_id: String,
 ) {
+    let (exit_status, reason) = run_session_core(handle, channel, rx, move |payload| {
+        // `Raw` chega no JS como ArrayBuffer, sem passar por JSON.parse.
+        if let Err(e) = out.send(InvokeResponseBody::Raw(payload)) {
+            tracing::debug!("canal de saída fechado: {e}");
+        }
+    })
+    .await;
+
+    let _ = app.emit(
+        "session-closed",
+        SessionClosed {
+            session_id,
+            exit_status,
+            reason,
+        },
+    );
+}
+
+/// O laço da sessão, sem nada do Tauri: a saída do terminal vai para `out` e
+/// o motivo do encerramento é devolvido. É o que permite exercitá-lo em teste
+/// contra um servidor SSH de verdade.
+async fn run_session_core<H, O>(
+    handle: russh::client::Handle<H>,
+    channel: SshChannel<Msg>,
+    mut rx: mpsc::Receiver<SessionCmd>,
+    mut out: O,
+) -> (Option<u32>, String)
+where
+    H: russh::client::Handler,
+    O: FnMut(Vec<u8>),
+{
     let (mut read, write) = channel.split();
 
     let mut buf: Vec<u8> = Vec::with_capacity(FLUSH_BYTES);
@@ -320,6 +358,12 @@ pub async fn run_session(
     let mut exit_status: Option<u32> = None;
     let mut recorder = Recorder::none();
     let reason;
+
+    // Pedidos em andamento (abrir canal, SFTP, túnel). Emprestam o `handle`,
+    // por isso moram aqui e são descartados antes da desconexão.
+    let handle = &handle;
+    let mut jobs = futures::stream::FuturesUnordered::new();
+    let exec_slots = Arc::new(tokio::sync::Semaphore::new(MAX_EXEC_CHANNELS));
 
     loop {
         tokio::select! {
@@ -335,84 +379,9 @@ pub async fn run_session(
                 Some(SessionCmd::Resize { cols, rows }) => {
                     let _ = write.window_change(cols, rows, 0, 0).await;
                 }
-                Some(SessionCmd::OpenSftp(reply)) => {
-                    let _ = reply.send(open_sftp(&handle).await);
-                }
                 Some(SessionCmd::Record { path, format, cols, rows, reply }) => {
                     let _ = reply.send(recorder.set(path, &format, cols, rows));
                 }
-                Some(SessionCmd::OpenDirectTcpip { host, port, reply }) => {
-                    let r = handle
-                        .channel_open_direct_tcpip(host, port, "127.0.0.1", 0)
-                        .await
-                        .map_err(|e| e.to_string());
-                    let _ = reply.send(r);
-                }
-                Some(SessionCmd::TcpipForward { address, port, register, reply }) => {
-                    let r = if register {
-                        handle
-                            .tcpip_forward(address, port)
-                            .await
-                            .map(|_| ())
-                            .map_err(|e| e.to_string())
-                    } else {
-                        handle
-                            .cancel_tcpip_forward(address, port)
-                            .await
-                            .map_err(|e| e.to_string())
-                    };
-                    let _ = reply.send(r);
-                }
-                Some(SessionCmd::Exec { command, reply }) => {
-                    // Só a abertura do canal acontece aqui; a leitura da saída
-                    // roda em task própria para não pausar o stream do terminal.
-                    match handle.channel_open_session().await {
-                        Ok(ch) => {
-                            tauri::async_runtime::spawn(run_exec(ch, command, reply));
-                        }
-                        Err(e) => {
-                            let _ = reply.send(Err(format!("abrir canal: {e}")));
-                        }
-                    }
-                }
-                Some(SessionCmd::ExecInput { command, input, timeout, reply }) => {
-                    match handle.channel_open_session().await {
-                        Ok(ch) => {
-                            tauri::async_runtime::spawn(async move {
-                                let result = tokio::time::timeout(
-                                    timeout,
-                                    exec_collect(ch, command, Some(input)),
-                                )
-                                .await;
-                                let _ = reply.send(match result {
-                                    Ok(r) => r,
-                                    Err(_) => Err(format!(
-                                        "comando não terminou em {}s",
-                                        timeout.as_secs()
-                                    )),
-                                });
-                            });
-                        }
-                        Err(e) => {
-                            let _ = reply.send(Err(format!("abrir canal: {e}")));
-                        }
-                    }
-                }
-                Some(SessionCmd::ExecStream {
-                    command,
-                    cancel,
-                    on_chunk,
-                    reply,
-                }) => match handle.channel_open_session().await {
-                    Ok(ch) => {
-                        tauri::async_runtime::spawn(run_exec_stream(
-                            ch, command, cancel, on_chunk, reply,
-                        ));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(Err(format!("abrir canal: {e}")));
-                    }
-                },
                 Some(SessionCmd::Close) => {
                     reason = "encerrada pelo usuário".to_string();
                     break;
@@ -421,14 +390,20 @@ pub async fn run_session(
                     reason = "handle descartado".to_string();
                     break;
                 }
+                // Tudo que abre canal ou espera resposta do servidor vai para
+                // `jobs` e corre junto com o laço: feito aqui dentro, cada
+                // pedido segurava teclado e tela por uma ida e volta inteira.
+                Some(other) => jobs.push(run_job(handle, exec_slots.clone(), other)),
             },
+
+            Some(()) = jobs.next(), if !jobs.is_empty() => {}
 
             msg = read.wait() => match msg {
                 Some(ChannelMsg::Data { data }) => {
                     recorder.write(&data);
                     buf.extend_from_slice(&data);
                     if buf.len() >= FLUSH_BYTES {
-                        flush(&out, &mut buf);
+                        flush(&mut out, &mut buf);
                     }
                 }
                 // stderr do PTY chega como extended data; no terminal os dois
@@ -437,7 +412,7 @@ pub async fn run_session(
                     recorder.write(&data);
                     buf.extend_from_slice(&data);
                     if buf.len() >= FLUSH_BYTES {
-                        flush(&out, &mut buf);
+                        flush(&mut out, &mut buf);
                     }
                 }
                 Some(ChannelMsg::ExitStatus { exit_status: st }) => {
@@ -456,7 +431,7 @@ pub async fn run_session(
 
             _ = ticker.tick() => {
                 if !buf.is_empty() {
-                    flush(&out, &mut buf);
+                    flush(&mut out, &mut buf);
                 }
             }
         }
@@ -464,23 +439,117 @@ pub async fn run_session(
 
     // Não perde o que ficou no buffer (mensagem de erro do shell, "logout", etc.).
     if !buf.is_empty() {
-        flush(&out, &mut buf);
+        flush(&mut out, &mut buf);
     }
 
     recorder.finish();
 
+    drop(jobs);
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "", "en")
         .await;
 
-    let _ = app.emit(
-        "session-closed",
-        SessionClosed {
-            session_id,
-            exit_status,
-            reason,
+    (exit_status, reason)
+}
+
+/// Atende um pedido que depende de resposta do servidor.
+///
+/// Roda ao lado do laço da sessão (veja `jobs` em `run_session_core`), então
+/// pode esperar à vontade sem segurar o terminal.
+async fn run_job<H: russh::client::Handler>(
+    handle: &russh::client::Handle<H>,
+    exec_slots: Arc<tokio::sync::Semaphore>,
+    cmd: SessionCmd,
+) {
+    match cmd {
+        SessionCmd::OpenSftp(reply) => {
+            let _ = reply.send(open_sftp(handle).await);
+        }
+        SessionCmd::OpenDirectTcpip { host, port, reply } => {
+            let r = handle
+                .channel_open_direct_tcpip(host, port, "127.0.0.1", 0)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = reply.send(r);
+        }
+        SessionCmd::TcpipForward { address, port, register, reply } => {
+            let r = if register {
+                handle
+                    .tcpip_forward(address, port)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            } else {
+                handle
+                    .cancel_tcpip_forward(address, port)
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            let _ = reply.send(r);
+        }
+        SessionCmd::Exec { command, reply } => {
+            // A vaga fica presa até o comando terminar, não só até o canal
+            // abrir: é o número de canais vivos que o servidor limita.
+            let slot = exec_slots.acquire_owned().await.ok();
+            match handle.channel_open_session().await {
+                Ok(ch) => {
+                    tauri::async_runtime::spawn(async move {
+                        run_exec(ch, command, reply).await;
+                        drop(slot);
+                    });
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!("abrir canal: {e}")));
+                }
+            }
+        }
+        SessionCmd::ExecInput { command, input, timeout, reply } => {
+            let slot = exec_slots.acquire_owned().await.ok();
+            match handle.channel_open_session().await {
+                Ok(ch) => {
+                    tauri::async_runtime::spawn(async move {
+                        let _slot = slot;
+                        let result = tokio::time::timeout(
+                            timeout,
+                            exec_collect(ch, command, Some(input)),
+                        )
+                        .await;
+                        let _ = reply.send(match result {
+                            Ok(r) => r,
+                            Err(_) => Err(format!(
+                                "comando não terminou em {}s",
+                                timeout.as_secs()
+                            )),
+                        });
+                    });
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!("abrir canal: {e}")));
+                }
+            }
+        }
+        SessionCmd::ExecStream {
+            command,
+            cancel,
+            on_chunk,
+            reply,
+        } => match handle.channel_open_session().await {
+            Ok(ch) => {
+                tauri::async_runtime::spawn(run_exec_stream(
+                    ch, command, cancel, on_chunk, reply,
+                ));
+            }
+            Err(e) => {
+                let _ = reply.send(Err(format!("abrir canal: {e}")));
+            }
         },
-    );
+        // Escrita, resize, gravação e encerramento são atendidos no próprio
+        // laço: dependem do canal do terminal ou do estado dele.
+        SessionCmd::Write(_)
+        | SessionCmd::Resize { .. }
+        | SessionCmd::Record { .. }
+        | SessionCmd::Close => {}
+    }
 }
 
 /// Executa `command` no canal já aberto e coleta a saída até EOF.
@@ -586,8 +655,8 @@ async fn exec_stream_inner(
     Ok(status)
 }
 
-async fn open_sftp(
-    handle: &russh::client::Handle<ClientHandler>,
+async fn open_sftp<H: russh::client::Handler>(
+    handle: &russh::client::Handle<H>,
 ) -> Result<Arc<SftpSession>, String> {
     let ch = handle
         .channel_open_session()
@@ -603,12 +672,8 @@ async fn open_sftp(
     Ok(Arc::new(session))
 }
 
-fn flush(out: &IpcChannel<InvokeResponseBody>, buf: &mut Vec<u8>) {
-    let payload = std::mem::replace(buf, Vec::with_capacity(FLUSH_BYTES));
-    // `Raw` chega no JS como ArrayBuffer, sem passar por JSON.parse.
-    if let Err(e) = out.send(InvokeResponseBody::Raw(payload)) {
-        tracing::debug!("canal de saída fechado: {e}");
-    }
+fn flush(out: &mut impl FnMut(Vec<u8>), buf: &mut Vec<u8>) {
+    out(std::mem::replace(buf, Vec::with_capacity(FLUSH_BYTES)));
 }
 
 #[cfg(test)]
@@ -690,3 +755,90 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 }
+
+/// Mede o que o usuário sente ao digitar enquanto os painéis disparam comandos.
+///
+/// Fora da suíte normal (`#[ignore]`): precisa de um servidor SSH. As variáveis
+/// são as mesmas do `sftp_bench` (`FS_SSH_BENCH_ADDR`, `FS_SSH_BENCH_KEY`).
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::Instant;
+
+    /// Manda `echo` de uma conta e espera o resultado aparecer na saída.
+    async fn echo_roundtrip(
+        tx: &mpsc::Sender<SessionCmd>,
+        out: &mut mpsc::UnboundedReceiver<Vec<u8>>,
+        n: u32,
+    ) -> Duration {
+        // O resultado da conta não aparece no que foi digitado: só a resposta
+        // do shell casa, não o eco do PTY.
+        let want = format!("{}", 700_000 + n);
+        let t = Instant::now();
+        tx.send(SessionCmd::Write(format!("echo $((700000+{n}))\n").into_bytes()))
+            .await
+            .expect("write");
+        let mut seen = String::new();
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(20), out.recv())
+                .await
+                .expect("eco não voltou em 20 s")
+                .expect("sessão caiu");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+            if seen.contains(&want) {
+                return t.elapsed();
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "precisa de um servidor SSH (veja o comentário do módulo)"]
+    async fn session_bench() {
+        let handle = crate::ssh::test_server::connect().await;
+        let channel = handle.channel_open_session().await.expect("canal");
+        channel
+            .request_pty(true, "xterm-256color", 120, 40, 0, 0, &[])
+            .await
+            .expect("pty");
+        channel.request_shell(true).await.expect("shell");
+
+        let (tx, rx) = mpsc::channel(256);
+        let (out_tx, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
+        let task = tokio::spawn(run_session_core(handle, channel, rx, move |b| {
+            let _ = out_tx.send(b);
+        }));
+
+        // Deixa o shell subir (motd, prompt) antes de medir.
+        echo_roundtrip(&tx, &mut out, 1).await;
+        let mut idle = Vec::new();
+        for i in 2..7 {
+            idle.push(echo_roundtrip(&tx, &mut out, i).await);
+        }
+        idle.sort();
+        println!("eco com a sessão ociosa:        {:>6.0} ms", idle[2].as_secs_f64() * 1e3);
+
+        // Um painel abrindo: 20 comandos de uma vez, e o usuário digita junto.
+        const BURST: usize = 20;
+        let t = Instant::now();
+        let mut replies = Vec::new();
+        for _ in 0..BURST {
+            let (reply, rx) = oneshot::channel();
+            tx.send(SessionCmd::Exec { command: "true".into(), reply })
+                .await
+                .expect("exec");
+            replies.push(rx);
+        }
+        let typed = echo_roundtrip(&tx, &mut out, 99).await;
+        for r in replies {
+            let (code, _) = r.await.expect("reply").expect("exec");
+            assert_eq!(code, 0);
+        }
+        println!("eco durante {BURST} comandos:        {:>6.0} ms", typed.as_secs_f64() * 1e3);
+        println!("os {BURST} comandos, do 1º ao último: {:>6.0} ms", t.elapsed().as_secs_f64() * 1e3);
+
+        tx.send(SessionCmd::Close).await.expect("close");
+        let (_, reason) = task.await.expect("task");
+        assert_eq!(reason, "encerrada pelo usuário");
+    }
+}
+

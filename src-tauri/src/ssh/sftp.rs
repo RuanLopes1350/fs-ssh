@@ -777,30 +777,8 @@ mod bench {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::AtomicU64;
 
-    struct AnyHost;
-    impl russh::client::Handler for AnyHost {
-        type Error = russh::Error;
-        async fn check_server_key(
-            &mut self,
-            _key: &russh::keys::ssh_key::PublicKey,
-        ) -> Result<bool, Self::Error> {
-            Ok(true)
-        }
-    }
-
-    async fn connect() -> (russh::client::Handle<AnyHost>, Arc<SftpSession>) {
-        let addr = std::env::var("FS_SSH_BENCH_ADDR").expect("FS_SSH_BENCH_ADDR");
-        let key = std::env::var("FS_SSH_BENCH_KEY").expect("FS_SSH_BENCH_KEY");
-        let user = std::env::var("FS_SSH_BENCH_USER")
-            .or_else(|_| std::env::var("USER"))
-            .expect("usuário");
-        let mut handle =
-            russh::client::connect(Arc::new(russh::client::Config::default()), addr, AnyHost)
-                .await
-                .expect("conectar");
-        let key = russh::keys::load_secret_key(key, None).expect("chave");
-        let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
-        assert!(handle.authenticate_publickey(user, key).await.expect("auth").success());
+    async fn connect() -> (russh::client::Handle<crate::ssh::test_server::AnyHost>, Arc<SftpSession>) {
+        let handle = crate::ssh::test_server::connect().await;
         let ch = handle.channel_open_session().await.expect("canal");
         ch.request_subsystem(true, "sftp").await.expect("subsistema");
         let sftp = SftpSession::new(ch.into_stream()).await.expect("sftp");

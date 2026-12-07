@@ -755,6 +755,7 @@ export default function App() {
       setInputRouter(null);
       return;
     }
+    let chain: Promise<void> = Promise.resolve();
     setInputRouter((origin, bytes) => {
       const { tabs: current, settings, broadcastExcluded: excluded } = useAppStore.getState();
       const ids = current
@@ -763,11 +764,13 @@ export default function App() {
         .map((p) => p.sessionId as string);
       // Digitar num painel fora do grupo é digitar só nele: tirar uma sessão do
       // broadcast não pode deixá-la muda nem fazê-la comandar as outras.
-      if (!ids.includes(origin)) {
-        void api.sshWrite(origin, bytes).catch(() => {});
-        return;
-      }
-      void api.sshBroadcast(ids, bytes).catch(() => {});
+      // Um envio por vez: pedidos simultâneos não têm ordem garantida no
+      // backend, e aqui a ordem é a das teclas.
+      const send = async () => {
+        if (ids.includes(origin)) await api.sshBroadcast(ids, bytes);
+        else await api.sshWrite(origin, bytes);
+      };
+      chain = chain.then(send).catch(() => {});
     });
     return () => setInputRouter(null);
   }, [broadcast]);

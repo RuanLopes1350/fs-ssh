@@ -486,3 +486,37 @@ impl SessionManager {
             .collect()
     }
 }
+
+/// Conexão com o servidor SSH dos testes de medição (`FS_SSH_BENCH_ADDR`,
+/// `FS_SSH_BENCH_KEY`, `FS_SSH_BENCH_USER`).
+#[cfg(test)]
+pub(crate) mod test_server {
+    use std::sync::Arc;
+
+    pub struct AnyHost;
+    impl russh::client::Handler for AnyHost {
+        type Error = russh::Error;
+        async fn check_server_key(
+            &mut self,
+            _key: &russh::keys::ssh_key::PublicKey,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    pub async fn connect() -> russh::client::Handle<AnyHost> {
+        let addr = std::env::var("FS_SSH_BENCH_ADDR").expect("FS_SSH_BENCH_ADDR");
+        let key = std::env::var("FS_SSH_BENCH_KEY").expect("FS_SSH_BENCH_KEY");
+        let user = std::env::var("FS_SSH_BENCH_USER")
+            .or_else(|_| std::env::var("USER"))
+            .expect("usuário");
+        let mut handle =
+            russh::client::connect(Arc::new(russh::client::Config::default()), addr, AnyHost)
+                .await
+                .expect("conectar");
+        let key = russh::keys::load_secret_key(key, None).expect("chave");
+        let key = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None);
+        assert!(handle.authenticate_publickey(user, key).await.expect("auth").success());
+        handle
+    }
+}

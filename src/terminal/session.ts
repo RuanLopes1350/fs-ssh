@@ -356,9 +356,37 @@ export class TerminalSession {
       route(this.info.sessionId, bytes);
       return;
     }
-    void api
-      .sshWrite(this.info.sessionId, bytes)
-      .catch(() => this.markClosed("conexão perdida"));
+    for (const b of bytes) this.pendingInput.push(b);
+    void this.drainInput(this.info.sessionId);
+  }
+
+  /** Digitação esperando a vez de ir para o backend. */
+  private pendingInput: number[] = [];
+  private sendingInput = false;
+
+  /**
+   * Envia a digitação em ordem, um pedido por vez.
+   *
+   * Cada `ssh_write` vira uma task independente no backend; com dois em voo,
+   * nada garante que cheguem à sessão na ordem em que as teclas foram
+   * batidas. Aqui só há um em voo, e o que for digitado enquanto ele não
+   * volta segue junto no próximo — uma colagem grande vira poucos pedidos.
+   */
+  private async drainInput(sessionId: string) {
+    if (this.sendingInput) return;
+    this.sendingInput = true;
+    try {
+      while (this.pendingInput.length > 0) {
+        const batch = this.pendingInput;
+        this.pendingInput = [];
+        await api.sshWrite(sessionId, batch);
+      }
+    } catch {
+      this.pendingInput = [];
+      this.markClosed("conexão perdida");
+    } finally {
+      this.sendingInput = false;
+    }
   }
 
   /**
