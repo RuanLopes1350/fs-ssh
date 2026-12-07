@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+
+import { usePoll } from "../lib/usePoll";
 import {
   Activity,
   Cable,
@@ -156,10 +158,7 @@ function OverviewTab({ sessionId }: { sessionId: string }) {
 
   // Enquanto a aba está aberta o retrato se atualiza sozinho: carga e memória
   // só dizem algo se forem de agora.
-  useEffect(() => {
-    const id = window.setInterval(() => void refresh(), OVERVIEW_INTERVAL);
-    return () => window.clearInterval(id);
-  }, [refresh]);
+  usePoll(refresh, OVERVIEW_INTERVAL);
 
   return (
     <>
@@ -671,11 +670,7 @@ function LogTab({ sessionId }: { sessionId: string }) {
 
   // "Seguir" é poll: relê o fim do arquivo em intervalo fixo. Um `tail -f` de
   // verdade prenderia um canal por painel aberto e não sobreviveria a reconexão.
-  useEffect(() => {
-    if (!follow || !path.trim()) return;
-    const id = window.setInterval(() => void read(), TAIL_INTERVAL);
-    return () => window.clearInterval(id);
-  }, [follow, path, read]);
+  usePoll(read, TAIL_INTERVAL, follow && path.trim() !== "");
 
   // Rolagem colada no fim: log novo aparece sem precisar arrastar a barra.
   useEffect(() => {

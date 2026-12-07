@@ -3,7 +3,7 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { api } from "../lib/ipc";
 import { isWindows } from "../lib/platform";
-import { terminals } from "../terminal/session";
+import { terminals } from "../terminal/registry";
 import { isLocalConnection, LOCAL_CONNECTION_ID, WSL_CONNECTION_ID } from "../lib/types";
 import type {
   Connection,

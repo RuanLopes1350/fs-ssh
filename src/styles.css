@@ -3366,3 +3366,13 @@ textarea:focus {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
+
+/* Painel carregado sob demanda: ocupa o lugar dele enquanto o código chega. */
+.panel-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  color: var(--text-dim);
+}

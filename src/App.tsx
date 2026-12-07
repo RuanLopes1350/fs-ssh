@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -31,12 +31,9 @@ import { AuthDialog, ConfirmDialog, HostKeyDialog, Spinner } from "./components/
 import { ConnIcon } from "./components/Icon";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { ConnectionSheet, EMPTY_CONNECTION } from "./connections/ConnectionSheet";
-import { ManagePanel, type TabKey as ManageTab } from "./connections/ManagePanel";
-import { DockerPanel } from "./docker/DockerPanel";
-import { HistoryPanel } from "./history/HistoryPanel";
+import type { TabKey as ManageTab } from "./connections/ManagePanel";
 import { api, asAppError } from "./lib/ipc";
 import { isMac, modKey, modShiftKey, PLATFORM } from "./lib/platform";
-import { NetworkPanel } from "./network/NetworkPanel";
 import { isLocalConnection, WSL_CONNECTION_ID } from "./lib/types";
 import type {
   AppError,
@@ -46,14 +43,11 @@ import type {
   SessionClosed,
 } from "./lib/types";
 import { TooltipProvider } from "./components/ui/tooltip";
-import { FilesPanel } from "./files/FilesPanel";
 import { useTransferQueue } from "./sftp/queue";
 import { useZipQueue } from "./files/zipQueue";
 import { HomeView } from "./home/HomeView";
 import { useUiTheme } from "./lib/theme";
 import { BroadcastBar, Rail, StatusBar } from "./shell/Shell";
-import { SystemPanel } from "./system/SystemPanel";
-import { TunnelsPanel } from "./tunnels/TunnelsPanel";
 import {
   setCommandSink,
   setInputRouter,
@@ -93,6 +87,34 @@ interface Pending {
 
 /** Onde o próximo painel entra: aba nova ou split da aba indicada. */
 type Placement = { type: "newtab" } | { type: "split"; tabId: string; dir: SplitDir };
+
+// Os painéis só entram em cena quando o usuário os abre; carregá-los sob
+// demanda tira esse código da partida do app.
+const ManagePanel = lazy(() =>
+  import("./connections/ManagePanel").then((m) => ({ default: m.ManagePanel })),
+);
+const FilesPanel = lazy(() => import("./files/FilesPanel").then((m) => ({ default: m.FilesPanel })));
+const DockerPanel = lazy(() =>
+  import("./docker/DockerPanel").then((m) => ({ default: m.DockerPanel })),
+);
+const NetworkPanel = lazy(() =>
+  import("./network/NetworkPanel").then((m) => ({ default: m.NetworkPanel })),
+);
+const SystemPanel = lazy(() =>
+  import("./system/SystemPanel").then((m) => ({ default: m.SystemPanel })),
+);
+const HistoryPanel = lazy(() =>
+  import("./history/HistoryPanel").then((m) => ({ default: m.HistoryPanel })),
+);
+const TunnelsPanel = lazy(() =>
+  import("./tunnels/TunnelsPanel").then((m) => ({ default: m.TunnelsPanel })),
+);
+
+const panelLoading = (
+  <div className="panel-loading" role="status" aria-label="Carregando">
+    <Spinner />
+  </div>
+);
 
 export default function App() {
   const tabs = useAppStore((s) => s.tabs);
@@ -999,12 +1021,14 @@ export default function App() {
           )}
 
           {shellScreen === "settings" && managing !== null && (
-            <ManagePanel
-              activeSessionId={activePane?.status === "open" ? activePane.sessionId : null}
-              activeSessionTitle={activePane?.title ?? null}
-              initialTab={managing}
-              onClose={() => setManaging(null)}
-            />
+            <Suspense fallback={panelLoading}>
+              <ManagePanel
+                activeSessionId={activePane?.status === "open" ? activePane.sessionId : null}
+                activeSessionTitle={activePane?.title ?? null}
+                initialTab={managing}
+                onClose={() => setManaging(null)}
+              />
+            </Suspense>
           )}
 
           {shellScreen === "home" && (
@@ -1205,51 +1229,53 @@ export default function App() {
                 })}
               </div>
 
-              {openPanel === "sftp" && activePane?.sessionId && (
-                <FilesPanel
-                  key={activePane.sessionId}
-                  sessionId={activePane.sessionId}
-                  connectionId={activePane.connectionId}
-                  local={isLocalPane}
-                />
-              )}
-              {openPanel === "docker" && activePane?.sessionId && (
-                <DockerPanel
-                  key={activePane.sessionId}
-                  sessionId={activePane.sessionId}
-                  local={isLocalPane}
-                />
-              )}
-              {openPanel === "net" && activePane?.sessionId && (
-                <NetworkPanel
-                  key={activePane.sessionId}
-                  sessionId={activePane.sessionId}
-                  local={isLocalPane}
-                />
-              )}
-              {openPanel === "sys" && activePane?.sessionId && (
-                <SystemPanel
-                  key={activePane.sessionId}
-                  sessionId={activePane.sessionId}
-                  connectionId={activePane.connectionId}
-                  local={isLocalPane}
-                />
-              )}
-              {openPanel === "history" && activePane?.sessionId && (
-                <HistoryPanel
-                  sessionId={activePane.sessionId}
-                  connectionId={activePane.connectionId}
-                  connectionName={activePane.title}
-                  isProduction={activePane.isProduction}
-                />
-              )}
-              {openPanel === "tunnels" && remoteSessionId && activePane && (
-                <TunnelsPanel
-                  key={remoteSessionId}
-                  sessionId={remoteSessionId}
-                  connectionId={activePane.connectionId}
-                />
-              )}
+              <Suspense fallback={panelLoading}>
+                {openPanel === "sftp" && activePane?.sessionId && (
+                  <FilesPanel
+                    key={activePane.sessionId}
+                    sessionId={activePane.sessionId}
+                    connectionId={activePane.connectionId}
+                    local={isLocalPane}
+                  />
+                )}
+                {openPanel === "docker" && activePane?.sessionId && (
+                  <DockerPanel
+                    key={activePane.sessionId}
+                    sessionId={activePane.sessionId}
+                    local={isLocalPane}
+                  />
+                )}
+                {openPanel === "net" && activePane?.sessionId && (
+                  <NetworkPanel
+                    key={activePane.sessionId}
+                    sessionId={activePane.sessionId}
+                    local={isLocalPane}
+                  />
+                )}
+                {openPanel === "sys" && activePane?.sessionId && (
+                  <SystemPanel
+                    key={activePane.sessionId}
+                    sessionId={activePane.sessionId}
+                    connectionId={activePane.connectionId}
+                    local={isLocalPane}
+                  />
+                )}
+                {openPanel === "history" && activePane?.sessionId && (
+                  <HistoryPanel
+                    sessionId={activePane.sessionId}
+                    connectionId={activePane.connectionId}
+                    connectionName={activePane.title}
+                    isProduction={activePane.isProduction}
+                  />
+                )}
+                {openPanel === "tunnels" && remoteSessionId && activePane && (
+                  <TunnelsPanel
+                    key={remoteSessionId}
+                    sessionId={remoteSessionId}
+                    connectionId={activePane.connectionId}
+                  />
+                )}
+              </Suspense>
             </div>
           </div>
         </main>

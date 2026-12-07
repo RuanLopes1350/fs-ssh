@@ -425,6 +425,10 @@ ${body}
       // existente preserva scrollback e renderer; reabrir deixaria o terminal
       // em branco.
       container.appendChild(this.term.element);
+      // O navegador limita os contextos WebGL vivos e derruba os mais antigos
+      // quando há muitos terminais; quem perdeu o seu o recupera ao voltar
+      // para a tela, em vez de ficar no renderer DOM até fechar.
+      this.enableWebgl();
     } else {
       this.term.open(container);
       this.enableWebgl();
@@ -527,8 +531,7 @@ ${body}
   }
 }
 
-/** Terminais vivos, indexados pelo id da aba. */
-export const terminals = new Map<string, TerminalSession>();
+export { terminals } from "./registry";
 
 /**
  * Desvio do input, usado pelo modo broadcast.
