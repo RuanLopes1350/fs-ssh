@@ -6,17 +6,17 @@ use crate::store::models::PortForward;
 
 // Definições (persistidas por conexão) ---------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn forward_list(state: State<'_, AppState>, connection_id: String) -> AppResult<Vec<PortForward>> {
     state.db.list_forwards(&connection_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn forward_save(state: State<'_, AppState>, forward: PortForward) -> AppResult<PortForward> {
     state.db.save_forward(forward)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn forward_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_forward(&id)
 }

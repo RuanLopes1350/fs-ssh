@@ -98,9 +98,13 @@ pub async fn recording_active(
 }
 
 #[tauri::command]
-pub fn recording_list(state: State<'_, AppState>) -> AppResult<Vec<Recording>> {
+pub async fn recording_list(state: State<'_, AppState>) -> AppResult<Vec<Recording>> {
     let dir = recordings_dir(&state.data_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    super::blocking(move || list_recordings(&dir)).await
+}
+
+fn list_recordings(dir: &Path) -> AppResult<Vec<Recording>> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
 
@@ -131,16 +135,19 @@ pub fn recording_list(state: State<'_, AppState>) -> AppResult<Vec<Recording>> {
 }
 
 #[tauri::command]
-pub fn recording_read(state: State<'_, AppState>, path: String) -> AppResult<String> {
-    let file = ensure_inside(&recordings_dir(&state.data_dir), &path)?;
-    read_tail(&file)
+pub async fn recording_read(state: State<'_, AppState>, path: String) -> AppResult<String> {
+    let dir = recordings_dir(&state.data_dir);
+    super::blocking(move || read_tail(&ensure_inside(&dir, &path)?)).await
 }
 
 #[tauri::command]
-pub fn recording_delete(state: State<'_, AppState>, path: String) -> AppResult<()> {
-    let file = ensure_inside(&recordings_dir(&state.data_dir), &path)?;
-    std::fs::remove_file(file)?;
-    Ok(())
+pub async fn recording_delete(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    let dir = recordings_dir(&state.data_dir);
+    super::blocking(move || {
+        std::fs::remove_file(ensure_inside(&dir, &path)?)?;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -155,10 +162,14 @@ pub fn recordings_dir_path(state: State<'_, AppState>) -> String {
 /// arquivo nasce 0600, como as gravações. O caminho vem do diálogo nativo, não
 /// do webview, e por isso não há o que sanitizar aqui além de exigir absoluto.
 #[tauri::command]
-pub fn export_text(path: String, contents: String) -> AppResult<()> {
+pub async fn export_text(path: String, contents: String) -> AppResult<()> {
+    super::blocking(move || write_private_text(&path, &contents)).await
+}
+
+fn write_private_text(path: &str, contents: &str) -> AppResult<()> {
     use std::io::Write;
 
-    let target = Path::new(&path);
+    let target = Path::new(path);
     if !target.is_absolute() {
         return Err(AppError::msg("caminho de exportação inválido"));
     }
@@ -181,14 +192,15 @@ pub fn export_text(path: String, contents: String) -> AppResult<()> {
 
 /// Eventos da aplicação, filtrados por data/conexão — alimenta a tela de logs.
 #[tauri::command]
-pub fn log_list(
+pub async fn log_list(
     state: State<'_, AppState>,
     query: crate::store::models::LogQuery,
 ) -> AppResult<Vec<crate::store::models::LogEntry>> {
-    state.db.list_logs(&query)
+    let db = state.db.clone();
+    super::blocking(move || db.list_logs(&query)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn log_clear(state: State<'_, AppState>) -> AppResult<()> {
     state.db.clear_logs()
 }
@@ -196,12 +208,15 @@ pub fn log_clear(state: State<'_, AppState>) -> AppResult<()> {
 // ------------------------------------------------------- log bruto (arquivo)
 
 #[tauri::command]
-pub fn logs_read(state: State<'_, AppState>) -> AppResult<String> {
+pub async fn logs_read(state: State<'_, AppState>) -> AppResult<String> {
     let file = logs_dir(&state.data_dir).join("fs-ssh.log");
-    if !file.exists() {
-        return Ok(String::new());
-    }
-    read_tail(&file)
+    super::blocking(move || {
+        if !file.exists() {
+            return Ok(String::new());
+        }
+        read_tail(&file)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -213,12 +228,15 @@ pub fn logs_path(state: State<'_, AppState>) -> String {
 }
 
 #[tauri::command]
-pub fn logs_clear(state: State<'_, AppState>) -> AppResult<()> {
+pub async fn logs_clear(state: State<'_, AppState>) -> AppResult<()> {
     let file = logs_dir(&state.data_dir).join("fs-ssh.log");
-    if file.exists() {
-        std::fs::write(&file, b"")?;
-    }
-    Ok(())
+    super::blocking(move || {
+        if file.exists() {
+            std::fs::write(&file, b"")?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ helpers

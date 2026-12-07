@@ -143,7 +143,7 @@ fn record_transfer(
     });
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn transfer_list(
     state: State<'_, AppState>,
     limit: Option<i64>,
@@ -151,14 +151,14 @@ pub fn transfer_list(
     state.db.list_transfers(limit.unwrap_or(200))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn transfer_clear(state: State<'_, AppState>) -> AppResult<()> {
     state.db.clear_transfers()
 }
 
 // ------------------------------------------------------ favoritos de diretório
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn bookmark_list(
     state: State<'_, AppState>,
     connection_id: String,
@@ -166,7 +166,7 @@ pub fn bookmark_list(
     state.db.list_bookmarks(&connection_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn bookmark_save(
     state: State<'_, AppState>,
     bookmark: crate::store::models::SftpBookmark,
@@ -174,7 +174,7 @@ pub fn bookmark_save(
     state.db.save_bookmark(bookmark)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn bookmark_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_bookmark(&id)
 }
@@ -276,15 +276,15 @@ pub async fn sftp_tree(
 
 /// A mesma árvore, do lado local.
 #[tauri::command]
-pub fn local_tree(path: String) -> AppResult<Vec<sftp::WalkEntry>> {
-    sftp::walk_local(&path, MAX_TREE_ENTRIES, true)
+pub async fn local_tree(path: String) -> AppResult<Vec<sftp::WalkEntry>> {
+    super::blocking(move || sftp::walk_local(&path, MAX_TREE_ENTRIES, true)).await
 }
 
 /// `mkdir -p` local — o par do `sftp_mkdir_p` quando a pasta baixada tem
 /// subpastas vazias, que não têm arquivo para criá-las por tabela.
 #[tauri::command]
-pub fn local_mkdir_p(path: String) -> AppResult<()> {
-    std::fs::create_dir_all(path)?;
+pub async fn local_mkdir_p(path: String) -> AppResult<()> {
+    tokio::fs::create_dir_all(path).await?;
     Ok(())
 }
 
@@ -702,8 +702,8 @@ pub fn sweep_stale_temp_files() {
 }
 
 #[tauri::command]
-pub fn local_list(path: String) -> AppResult<Vec<LocalEntry>> {
-    sftp::local_list(&path)
+pub async fn local_list(path: String) -> AppResult<Vec<LocalEntry>> {
+    super::blocking(move || sftp::local_list(&path)).await
 }
 
 #[tauri::command]
@@ -720,10 +720,10 @@ pub fn local_parent(path: String) -> String {
 }
 
 #[tauri::command]
-pub fn local_read_text(path: String) -> AppResult<String> {
-    let meta = std::fs::metadata(&path)?;
+pub async fn local_read_text(path: String) -> AppResult<String> {
+    let meta = tokio::fs::metadata(&path).await?;
     if meta.len() > MAX_INLINE_EDIT {
         return Err(AppError::msg("arquivo grande demais para pré-visualizar"));
     }
-    Ok(std::fs::read_to_string(path)?)
+    Ok(tokio::fs::read_to_string(path).await?)
 }

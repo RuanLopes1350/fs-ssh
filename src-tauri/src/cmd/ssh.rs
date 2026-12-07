@@ -1397,8 +1397,20 @@ pub struct WslInfo {
     pub default_distro: Option<String>,
 }
 
+/// Consulta o `wsl.exe` fora da thread principal: no Windows são processos
+/// externos, e a janela travava enquanto eles não respondiam.
 #[tauri::command]
-pub fn wsl_info() -> WslInfo {
+pub async fn wsl_info() -> WslInfo {
+    tauri::async_runtime::spawn_blocking(wsl_info_blocking)
+        .await
+        .unwrap_or(WslInfo {
+            available: false,
+            distros: vec![],
+            default_distro: None,
+        })
+}
+
+fn wsl_info_blocking() -> WslInfo {
     #[cfg(target_os = "windows")]
     {
         let wsl_path = crate::local::resolve_wsl_executable();

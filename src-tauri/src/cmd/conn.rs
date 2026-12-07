@@ -6,22 +6,22 @@ use crate::keys::sshconfig::{self, SshConfigHost};
 use crate::store::models::*;
 use crate::store::Connection_;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn conn_list(state: State<'_, AppState>) -> AppResult<Vec<Connection_>> {
     state.db.list_connections()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn conn_get(state: State<'_, AppState>, id: String) -> AppResult<Connection_> {
     state.db.get_connection(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn conn_save(state: State<'_, AppState>, conn: Connection_) -> AppResult<Connection_> {
     state.db.save_connection(conn)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn conn_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_connection(&id)
 }
@@ -29,68 +29,69 @@ pub fn conn_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
 /// Backup do catálogo (conexões, pastas, tags, temas, snippets, known hosts).
 /// Não há segredos no banco — senhas nunca são persistidas.
 #[tauri::command]
-pub fn db_backup(state: State<'_, AppState>, path: String) -> AppResult<()> {
-    state.db.backup_to(&path)
+pub async fn db_backup(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    let db = state.db.clone();
+    super::blocking(move || db.backup_to(&path)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn folder_list(state: State<'_, AppState>) -> AppResult<Vec<Folder>> {
     state.db.list_folders()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn folder_save(state: State<'_, AppState>, folder: Folder) -> AppResult<Folder> {
     state.db.save_folder(folder)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn folder_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_folder(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn theme_list(state: State<'_, AppState>) -> AppResult<Vec<Theme>> {
     state.db.list_themes()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn theme_save(state: State<'_, AppState>, theme: Theme) -> AppResult<Theme> {
     state.db.save_theme(theme)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn theme_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_theme(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn snippet_list(state: State<'_, AppState>) -> AppResult<Vec<Snippet>> {
     state.db.list_snippets()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn snippet_save(state: State<'_, AppState>, snippet: Snippet) -> AppResult<Snippet> {
     state.db.save_snippet(snippet)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn snippet_delete(state: State<'_, AppState>, id: String) -> AppResult<()> {
     state.db.delete_snippet(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn known_hosts_list(state: State<'_, AppState>) -> AppResult<Vec<KnownHost>> {
     state.db.list_known_hosts()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn known_hosts_forget(state: State<'_, AppState>, host: String, port: u16) -> AppResult<()> {
     state.db.forget_host(&host, port)
 }
 
 /// Marca a host key como confiável. Chamado depois do diálogo TOFU — nunca
 /// automaticamente.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn host_key_trust(
     state: State<'_, AppState>,
     host: String,
@@ -104,13 +105,13 @@ pub fn host_key_trust(
 }
 
 #[tauri::command]
-pub fn sshconfig_read() -> AppResult<Vec<SshConfigHost>> {
-    sshconfig::load()
+pub async fn sshconfig_read() -> AppResult<Vec<SshConfigHost>> {
+    super::blocking(sshconfig::load).await
 }
 
 /// Importa entradas do `~/.ssh/config` como conexões. Não sobrescreve nada:
 /// hosts que já existem (mesmo host+porta+usuário) são pulados e reportados.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sshconfig_import(
     state: State<'_, AppState>,
     hosts: Vec<SshConfigHost>,
