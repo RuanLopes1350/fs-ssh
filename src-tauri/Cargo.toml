@@ -52,6 +52,8 @@ tauri-plugin-clipboard-manager = "2"
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+# 3 em vez de "s": o SFTP é limitado por CPU (cifra e cópia) e mediu ~2x mais
+# rápido em loopback; o custo é um binário um pouco maior.
+opt-level = 3
 panic = "abort"
 strip = true
