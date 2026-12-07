@@ -28,6 +28,88 @@ const FLUSH_BYTES: usize = 64 * 1024;
 /// terminal, o SFTP e os streams longos (logs, compactação) já ocupam alguns.
 /// Os comandos dos painéis esperam a vez aqui em vez de serem recusados.
 const MAX_EXEC_CHANNELS: usize = 4;
+/// Comandos longos (`ExecStream`: logs de container, compactação, exclusão de
+/// pasta) com canal aberto ao mesmo tempo, por sessão.
+const MAX_STREAM_CHANNELS: usize = 6;
+/// Canais de comando (curtos + longos) que a sessão mantém abertos: os 10 do
+/// `MaxSessions` padrão menos o terminal e o SFTP.
+///
+/// Com isso os comandos longos nunca tomam todas as vagas do servidor: sempre
+/// sobram ao menos duas para os painéis, que esperam a vez em vez de falhar.
+const MAX_COMMAND_CHANNELS: usize = 8;
+
+/// Vagas de canal de uma sessão (veja as constantes acima).
+#[derive(Clone)]
+struct ChannelSlots {
+    exec: Arc<tokio::sync::Semaphore>,
+    stream: Arc<tokio::sync::Semaphore>,
+    total: Arc<tokio::sync::Semaphore>,
+}
+
+type Slot = Option<tokio::sync::OwnedSemaphorePermit>;
+
+impl ChannelSlots {
+    fn new() -> Self {
+        Self {
+            exec: Arc::new(tokio::sync::Semaphore::new(MAX_EXEC_CHANNELS)),
+            stream: Arc::new(tokio::sync::Semaphore::new(MAX_STREAM_CHANNELS)),
+            total: Arc::new(tokio::sync::Semaphore::new(MAX_COMMAND_CHANNELS)),
+        }
+    }
+
+    /// Vaga de comando curto: espera a vez.
+    async fn exec(&self) -> (Slot, Slot) {
+        let own = self.exec.clone().acquire_owned().await.ok();
+        let total = self.total.clone().acquire_owned().await.ok();
+        (own, total)
+    }
+
+    /// Vaga de comando longo. Não espera: um acompanhamento de logs pode durar
+    /// horas, então o que não cabe é recusado com um motivo que dá para ler.
+    async fn stream(&self) -> Result<(Slot, Slot), String> {
+        let own = self.stream.clone().try_acquire_owned().map_err(|_| {
+            format!(
+                "já há {MAX_STREAM_CHANNELS} comandos longos nesta conexão (logs de container, \
+                 compactações) — feche um deles para abrir outro"
+            )
+        })?;
+        // Os curtos devolvem a vaga em instantes; por esta vale esperar.
+        let total = self.total.clone().acquire_owned().await.ok();
+        Ok((Some(own), total))
+    }
+}
+
+/// Abre um canal de sessão, insistindo um pouco se o servidor recusar.
+///
+/// O sshd só devolve a vaga de um canal depois de encerrar o processo dele, um
+/// instante depois de o cliente já ter dado o canal por fechado. Nessa janela
+/// a conta do lado de cá diz que cabe e o servidor ainda diz que não.
+async fn open_session<H: russh::client::Handler>(
+    handle: &russh::client::Handle<H>,
+) -> Result<SshChannel<Msg>, String> {
+    let mut wait = Duration::from_millis(40);
+    loop {
+        match handle.channel_open_session().await {
+            Ok(ch) => return Ok(ch),
+            Err(russh::Error::ChannelOpenFailure(_)) if wait < Duration::from_millis(700) => {
+                tokio::time::sleep(wait).await;
+                wait *= 2;
+            }
+            Err(e) => return Err(open_error(e)),
+        }
+    }
+}
+
+/// Erro de abertura de canal em palavras que apontam a causa provável.
+fn open_error(e: russh::Error) -> String {
+    match e {
+        russh::Error::ChannelOpenFailure(_) => "o servidor recusou abrir mais um canal nesta \
+            conexão — o limite de sessões simultâneas dele (MaxSessions) foi atingido. \
+            Feche uma janela de logs ou uma transferência e tente de novo"
+            .to_string(),
+        other => format!("abrir canal: {other}"),
+    }
+}
 
 pub enum SessionCmd {
     Write(Vec<u8>),
@@ -363,7 +445,7 @@ where
     // por isso moram aqui e são descartados antes da desconexão.
     let handle = &handle;
     let mut jobs = futures::stream::FuturesUnordered::new();
-    let exec_slots = Arc::new(tokio::sync::Semaphore::new(MAX_EXEC_CHANNELS));
+    let slots = ChannelSlots::new();
 
     loop {
         tokio::select! {
@@ -393,7 +475,7 @@ where
                 // Tudo que abre canal ou espera resposta do servidor vai para
                 // `jobs` e corre junto com o laço: feito aqui dentro, cada
                 // pedido segurava teclado e tela por uma ida e volta inteira.
-                Some(other) => jobs.push(run_job(handle, exec_slots.clone(), other)),
+                Some(other) => jobs.push(run_job(handle, slots.clone(), other)),
             },
 
             Some(()) = jobs.next(), if !jobs.is_empty() => {}
@@ -458,7 +540,7 @@ where
 /// pode esperar à vontade sem segurar o terminal.
 async fn run_job<H: russh::client::Handler>(
     handle: &russh::client::Handle<H>,
-    exec_slots: Arc<tokio::sync::Semaphore>,
+    slots: ChannelSlots,
     cmd: SessionCmd,
 ) {
     match cmd {
@@ -490,8 +572,8 @@ async fn run_job<H: russh::client::Handler>(
         SessionCmd::Exec { command, reply } => {
             // A vaga fica presa até o comando terminar, não só até o canal
             // abrir: é o número de canais vivos que o servidor limita.
-            let slot = exec_slots.acquire_owned().await.ok();
-            match handle.channel_open_session().await {
+            let slot = slots.exec().await;
+            match open_session(handle).await {
                 Ok(ch) => {
                     tauri::async_runtime::spawn(async move {
                         run_exec(ch, command, reply).await;
@@ -499,13 +581,13 @@ async fn run_job<H: russh::client::Handler>(
                     });
                 }
                 Err(e) => {
-                    let _ = reply.send(Err(format!("abrir canal: {e}")));
+                    let _ = reply.send(Err(e));
                 }
             }
         }
         SessionCmd::ExecInput { command, input, timeout, reply } => {
-            let slot = exec_slots.acquire_owned().await.ok();
-            match handle.channel_open_session().await {
+            let slot = slots.exec().await;
+            match open_session(handle).await {
                 Ok(ch) => {
                     tauri::async_runtime::spawn(async move {
                         let _slot = slot;
@@ -524,7 +606,7 @@ async fn run_job<H: russh::client::Handler>(
                     });
                 }
                 Err(e) => {
-                    let _ = reply.send(Err(format!("abrir canal: {e}")));
+                    let _ = reply.send(Err(e));
                 }
             }
         }
@@ -533,16 +615,26 @@ async fn run_job<H: russh::client::Handler>(
             cancel,
             on_chunk,
             reply,
-        } => match handle.channel_open_session().await {
-            Ok(ch) => {
-                tauri::async_runtime::spawn(run_exec_stream(
-                    ch, command, cancel, on_chunk, reply,
-                ));
+        } => {
+            let slot = match slots.stream().await {
+                Ok(slot) => slot,
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                    return;
+                }
+            };
+            match open_session(handle).await {
+                Ok(ch) => {
+                    tauri::async_runtime::spawn(async move {
+                        run_exec_stream(ch, command, cancel, on_chunk, reply).await;
+                        drop(slot);
+                    });
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                }
             }
-            Err(e) => {
-                let _ = reply.send(Err(format!("abrir canal: {e}")));
-            }
-        },
+        }
         // Escrita, resize, gravação e encerramento são atendidos no próprio
         // laço: dependem do canal do terminal ou do estado dele.
         SessionCmd::Write(_)
@@ -835,6 +927,68 @@ mod bench {
         }
         println!("eco durante {BURST} comandos:        {:>6.0} ms", typed.as_secs_f64() * 1e3);
         println!("os {BURST} comandos, do 1º ao último: {:>6.0} ms", t.elapsed().as_secs_f64() * 1e3);
+
+        // Janelas de logs: seis acompanhamentos abertos mais o SFTP, e os
+        // painéis ainda conseguem rodar comandos sem o servidor recusar nada.
+        let (sftp, sftp_rx) = oneshot::channel();
+        tx.send(SessionCmd::OpenSftp(sftp)).await.expect("sftp");
+        let _sftp = sftp_rx.await.expect("reply").expect("sftp");
+
+        let stream = |tx: mpsc::Sender<SessionCmd>| async move {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (on_chunk, chunks) = mpsc::channel(8);
+            let (reply, rx) = oneshot::channel();
+            tx.send(SessionCmd::ExecStream {
+                command: "echo pronto; sleep 60".into(),
+                cancel: cancel.clone(),
+                on_chunk,
+                reply,
+            })
+            .await
+            .expect("stream");
+            (cancel, chunks, rx)
+        };
+        let mut streams = Vec::new();
+        for _ in 0..MAX_STREAM_CHANNELS {
+            let (cancel, mut chunks, rx) = stream(tx.clone()).await;
+            let first = tokio::time::timeout(Duration::from_secs(10), chunks.recv())
+                .await
+                .expect("stream não começou");
+            assert!(first.is_some());
+            streams.push((cancel, chunks, rx));
+        }
+        let (_c, _chunks, refused) = stream(tx.clone()).await;
+        let refused = refused.await.expect("reply").expect_err("o 7º devia ser recusado");
+        println!("7º comando longo: {refused}");
+
+        let t = Instant::now();
+        let mut replies = Vec::new();
+        for _ in 0..BURST {
+            let (reply, rx) = oneshot::channel();
+            tx.send(SessionCmd::Exec { command: "true".into(), reply })
+                .await
+                .expect("exec");
+            replies.push(rx);
+        }
+        for r in replies {
+            let (code, _) = r.await.expect("reply").expect("exec com 6 comandos longos abertos");
+            assert_eq!(code, 0);
+        }
+        println!(
+            "{BURST} comandos com {MAX_STREAM_CHANNELS} longos abertos: {:>6.0} ms, nenhum recusado",
+            t.elapsed().as_secs_f64() * 1e3
+        );
+
+        // Fechar um libera a vaga para o próximo.
+        let (cancel, _chunks, rx) = streams.pop().expect("stream");
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = tokio::time::timeout(Duration::from_secs(10), rx).await.expect("cancelar");
+        let (_c, mut chunks, _rx) = stream(tx.clone()).await;
+        let first = tokio::time::timeout(Duration::from_secs(10), chunks.recv())
+            .await
+            .expect("vaga não foi liberada");
+        assert!(first.is_some());
+        println!("vaga liberada ao fechar um: ok");
 
         tx.send(SessionCmd::Close).await.expect("close");
         let (_, reason) = task.await.expect("task");
