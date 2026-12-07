@@ -48,6 +48,7 @@ import { useZipQueue } from "./files/zipQueue";
 import { HomeView } from "./home/HomeView";
 import { useUiTheme } from "./lib/theme";
 import { BroadcastBar, Rail, StatusBar } from "./shell/Shell";
+import { HeadVitals } from "./system/HeadVitals";
 import {
   setCommandSink,
   setInputRouter,
@@ -1079,6 +1080,14 @@ export default function App() {
                     </span>
                   </span>
                 </div>
+
+                {activePane.status === "open" && activePane.sessionId && shellScreen === "work" && (
+                  <HeadVitals
+                    key={activePane.sessionId}
+                    sessionId={activePane.sessionId}
+                    onOpen={() => useAppStore.getState().setPanel("sys")}
+                  />
+                )}
 
                 <div className="ws-head__actions">
                   <button

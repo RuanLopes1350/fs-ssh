@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { usePoll } from "../lib/usePoll";
 import {
+  humanSize,
+  humanUptime,
+  OVERVIEW_INTERVAL,
+  pct,
+  refreshOverview,
+  useOverview,
+} from "./overview";
+import {
   Activity,
   Cable,
   FileText,
@@ -18,7 +26,7 @@ import {
 
 import { ConfirmDialog, Spinner } from "../components/Dialogs";
 import { api, asAppError } from "../lib/ipc";
-import type { SysOverview, SysPort, SysProcess, SysService, SysUpdates } from "../lib/types";
+import type { SysPort, SysProcess, SysService, SysUpdates } from "../lib/types";
 
 const encoder = new TextEncoder();
 
@@ -34,7 +42,6 @@ const TABS: { id: Tab; label: string; icon: typeof Gauge }[] = [
 ];
 
 /** Atualização do resumo enquanto a aba está aberta. */
-const OVERVIEW_INTERVAL = 5000;
 /** Releitura do fim do arquivo quando "seguir" está ligado. */
 const TAIL_INTERVAL = 2000;
 
@@ -151,18 +158,19 @@ function ErrorBox({ message }: { message: string }) {
 // -------------------------------------------------------------------- resumo
 
 function OverviewTab({ sessionId }: { sessionId: string }) {
-  const { data, loading, error, refresh } = useQuery<SysOverview>(
-    () => api.sysOverview(sessionId),
-    [sessionId],
-  );
+  // A mesma leitura que alimenta o cabeçalho da conexão: com os dois na tela
+  // o host é consultado uma vez só por intervalo.
+  const { data, loading, error } = useOverview(sessionId);
+  const refresh = useCallback(() => refreshOverview(sessionId), [sessionId]);
 
-  // Enquanto a aba está aberta o retrato se atualiza sozinho: carga e memória
-  // só dizem algo se forem de agora.
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
   usePoll(refresh, OVERVIEW_INTERVAL);
 
   return (
     <>
-      <TabHead loading={loading} onRefresh={() => void refresh()} />
+      <TabHead loading={loading} onRefresh={() => void refreshOverview(sessionId, true)} />
       <div className="docker__list">
         {error && <ErrorBox message={error} />}
         {data && (
@@ -742,30 +750,4 @@ function LogTab({ sessionId }: { sessionId: string }) {
 
 function typeInTerminal(sessionId: string, command: string) {
   void api.sshWrite(sessionId, Array.from(encoder.encode(`${command}\n`))).catch(() => {});
-}
-
-function pct(used: number, total: number) {
-  return total > 0 ? (used / total) * 100 : 0;
-}
-
-function humanUptime(secs: number) {
-  if (secs <= 0) return "—";
-  const d = Math.floor(secs / 86400);
-  const h = Math.floor((secs % 86400) / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  if (d > 0) return `${d} dia${d > 1 ? "s" : ""}, ${h}h`;
-  if (h > 0) return `${h}h ${m}min`;
-  return `${m}min`;
-}
-
-function humanSize(n: number) {
-  if (n < 1024) return `${n} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
 }
