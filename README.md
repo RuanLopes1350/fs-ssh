@@ -250,7 +250,7 @@ Você pode compilar o executável e o instalador NSIS do Windows diretamente de 
 
 Os artefatos de Windows gerados ficam em:
 - Executável: `src-tauri/target/x86_64-pc-windows-gnu/release/fs-ssh.exe`
-- Instalador NSIS: `src-tauri/target/x86_64-pc-windows-gnu/release/bundle/nsis/fs-ssh_0.1.0_x64-setup.exe`
+- Instalador NSIS: `src-tauri/target/x86_64-pc-windows-gnu/release/bundle/nsis/fs-ssh_0.2.0_x64-setup.exe`
 
 ---
 
