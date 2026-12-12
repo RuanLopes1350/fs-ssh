@@ -126,6 +126,13 @@ export class TerminalSession {
   /** Conecta ao servidor e começa a receber bytes. */
   async connect(secret?: string, jumpSecret?: string): Promise<SessionInfo> {
     this.kittyFlags = [];
+    // Começa do zero também numa reconexão: o id da sessão anterior não vale
+    // mais, e o que o terminal enviar até a nova abrir fica guardado em vez
+    // de ser descartado por uma sessão que já fechou (veja `send`).
+    this.info = null;
+    this.closed = false;
+    this.pendingInput = [];
+    this.drawnPending = 0;
     const onOutput = new Channel<ArrayBuffer>();
     onOutput.onmessage = (buf) => {
       // Uint8Array direto: o xterm decodifica UTF-8 internamente e evita o
@@ -162,6 +169,8 @@ export class TerminalSession {
     this.closed = false;
     // Saída que chegou antes de a conexão devolver o id da sessão.
     this.drawn(0);
+    // E o que o terminal tentou enviar nesse meio-tempo (veja `send`).
+    if (this.pendingInput.length > 0) void this.drainInput(info.sessionId);
 
     // Entre pedir a conexão e o handshake terminar, o terminal já foi montado
     // e medido — o PTY foi aberto com o tamanho de antes (tipicamente 80x24) e
@@ -355,7 +364,15 @@ export class TerminalSession {
   }
 
   private send(bytes: number[]) {
-    if (!this.info || this.closed || this.readOnly) return;
+    if (this.closed || this.readOnly) return;
+    if (!this.info) {
+      // A sessão ainda está abrindo. Não é só digitação adiantada: o console
+      // do Windows (ConPTY) pergunta a posição do cursor ao nascer e não
+      // desenha nada até o xterm responder — resposta descartada aqui deixava
+      // o terminal local e o WSL em branco, a depender de quem chegava antes.
+      for (const b of bytes) this.pendingInput.push(b);
+      return;
+    }
     const route = inputRouter;
     if (route) {
       route(this.info.sessionId, bytes);
